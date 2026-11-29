@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useLocation } from 'react-router-dom';
 import { Search, Plus, Edit2, Trash2, X, Maximize, Download, UserCheck, Clock, AlertTriangle, UserX, MapPin, Navigation, Building2, Truck, ShieldAlert, Database, RefreshCw, Users, PieChart as PieIcon, BarChart3, Activity, UserPlus, User, Mail, Lock, IdCard, Briefcase, Shield, Sliders, Check, ChevronRight, ChevronLeft, Eye, EyeOff, AlertCircle, CheckCircle2, Calendar } from 'lucide-react';
 import Swal from 'sweetalert2';
@@ -203,6 +203,23 @@ export const calculateShiftHours = (start24, end24) => {
   return isOvernight ? `${timeStr} (overnight)` : timeStr;
 };
 
+const safeStr = (val) => (val == null ? '' : String(val));
+
+export function sanitizeFirestorePayload(obj = {}) {
+  const clean = {};
+  Object.entries(obj || {}).forEach(([k, v]) => {
+    if (k === 'id' || v === undefined) return;
+    if (Array.isArray(v)) {
+      clean[k] = v.filter((item) => item !== undefined);
+    } else if (v !== null && typeof v === 'object' && Object.getPrototypeOf(v) === Object.prototype) {
+      clean[k] = sanitizeFirestorePayload(v);
+    } else {
+      clean[k] = v;
+    }
+  });
+  return clean;
+}
+
 const EMPTY = {
   name: '', email: '', password: '', idNum: '', org: '', type: '', status: 'Offline', joined: '',
   workType: 'Fixed Site Employee',
@@ -251,6 +268,7 @@ export default function Employees() {
   const [editId, setEditId]       = useState(null);
   const [isSaving, setIsSaving]   = useState(false);
   const [saveError, setSaveError] = useState('');
+  const savingRef = useRef(false);
 
   const employees = React.useMemo(() => rawEmployees.filter(matchesCompany), [rawEmployees, matchesCompany]);
   const sites = React.useMemo(() => rawSites.filter(matchesCompany), [rawSites, matchesCompany]);
@@ -273,7 +291,7 @@ export default function Employees() {
         const empByEmail = new Map();
         liveData.forEach(item => {
           if (!item) return;
-          const email = (item.email || item.empEmail || '').trim().toLowerCase();
+          const email = safeStr(item.email || item.empEmail).trim().toLowerCase();
           const key = email || item.id;
           if (!empByEmail.has(key)) {
             empByEmail.set(key, item);
@@ -296,7 +314,7 @@ export default function Employees() {
       const qSites = query(collection(db, 'Sites'));
       const unsubSites = onSnapshot(qSites, (snapshot) => {
         setRawSites(snapshot.docs.map(d => ({ id: d.id, ...d.data() })));
-      });
+      }, () => {});
 
       const qAsg = query(collection(db, 'Assignments'));
       const unsubAsg = onSnapshot(qAsg, (snapshot) => {
@@ -312,7 +330,7 @@ export default function Employees() {
       console.warn('Firestore subscription caught error:', e);
       setLoading(false);
     }
-  }, []);
+  }, [activeCompanyId]);
 
   const fixedCount  = employees.filter(e => e.workType === 'Fixed Site Employee').length;
   const mobileCount = employees.filter(e => e.workType === 'Mobile Field Employee').length;
@@ -357,8 +375,8 @@ export default function Employees() {
   ];
 
   const filtered = employees.filter(emp => {
-    const matchSearch = (emp.name || '').toLowerCase().includes(search.toLowerCase()) ||
-                        (emp.idNum || '').toLowerCase().includes(search.toLowerCase());
+    const matchSearch = safeStr(emp.name).toLowerCase().includes(search.toLowerCase()) ||
+                        safeStr(emp.idNum).toLowerCase().includes(search.toLowerCase());
     const matchType = wtFilter === 'All' || emp.workType === wtFilter;
     return matchSearch && matchType;
   });
@@ -446,70 +464,75 @@ export default function Employees() {
 
   const [showPassword, setShowPassword] = useState(false);
 
-  // Real-time validations for Add/Edit Employee Modal
-  const cleanIdNum = (form.idNum || '').trim();
-  const cleanEmail = (form.email || '').trim().toLowerCase();
-  const cleanUsername = (form.username || '').trim().toLowerCase();
+  // Real-time validations for Add/Edit Employee Modal (suppressed during save so onSnapshot never flashes false duplicates)
+  const cleanIdNum = safeStr(form.idNum).trim();
+  const cleanEmail = safeStr(form.email).trim().toLowerCase();
+  const cleanUsername = safeStr(form.username).trim().toLowerCase();
   const targetCompanyId = form.companyId || (activeCompanyId !== 'ALL' ? activeCompanyId : DEFAULT_COMPANY_ID);
 
   // Unique ID Number within same company; Email globally unique across live Firestore employees
-  const duplicateIdEmployee = cleanIdNum
+  const duplicateIdEmployee = (!isSaving && cleanIdNum)
     ? rawEmployees.find(e =>
         e.id !== editId &&
         (e.companyId || DEFAULT_COMPANY_ID) === targetCompanyId &&
-        (e.idNum || '').trim().toLowerCase() === cleanIdNum.toLowerCase()
+        safeStr(e.idNum).trim().toLowerCase() === cleanIdNum.toLowerCase()
       )
     : null;
 
   const isValidEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail);
-  const duplicateEmailEmployee = cleanEmail
-    ? rawEmployees.find(e => e.id !== editId && (e.email || '').trim().toLowerCase() === cleanEmail)
+  const duplicateEmailEmployee = (!isSaving && cleanEmail)
+    ? rawEmployees.find(e => e.id !== editId && safeStr(e.email).trim().toLowerCase() === cleanEmail)
     : null;
 
-  const duplicateUsernameEmployee = cleanUsername
-    ? rawEmployees.find(e => e.id !== editId && (e.username || '').trim().toLowerCase() === cleanUsername)
+  const duplicateUsernameEmployee = (!isSaving && cleanUsername)
+    ? rawEmployees.find(e => e.id !== editId && safeStr(e.username).trim().toLowerCase() === cleanUsername)
     : null;
 
   const pwdStrength = calculatePasswordStrength(form.password || '');
 
   const validateEmployeeForm = (liveRecords = rawEmployees) => {
-    const trimmedName = (form.name || '').trim();
+    const trimmedName = safeStr(form.name).trim();
+    const trimmedEmail = safeStr(form.email).trim().toLowerCase();
+    const trimmedIdNum = safeStr(form.idNum).trim();
+    const trimmedUsername = safeStr(form.username).trim().toLowerCase();
+    const emailValid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail);
+
     if (!trimmedName) return 'Full Name is required.';
 
-    if (!cleanEmail) return 'Email Address is required.';
-    if (!isValidEmail) return 'Please enter a valid email address (e.g. employee@gmail.com).';
+    if (!trimmedEmail) return 'Email Address is required.';
+    if (!emailValid) return 'Please enter a valid email address (e.g. employee@gmail.com).';
 
     const dupEmail = liveRecords.find(
-      e => e.id !== editId && (e.email || '').trim().toLowerCase() === cleanEmail
+      e => e.id !== editId && safeStr(e.email).trim().toLowerCase() === trimmedEmail
     );
     if (dupEmail) {
-      return `Duplicate Employee: Email "${cleanEmail}" is already registered to ${dupEmail.name || 'another employee'}.`;
+      return `Duplicate Employee: Email "${trimmedEmail}" is already registered to ${dupEmail.name || 'another employee'}.`;
     }
 
-    if (cleanIdNum) {
+    if (trimmedIdNum) {
       const dupId = liveRecords.find(
         e => e.id !== editId &&
           (e.companyId || DEFAULT_COMPANY_ID) === targetCompanyId &&
-          (e.idNum || '').trim().toLowerCase() === cleanIdNum.toLowerCase()
+          safeStr(e.idNum).trim().toLowerCase() === trimmedIdNum.toLowerCase()
       );
       if (dupId) {
-        return `Duplicate Employee: Employee ID "${cleanIdNum}" is already assigned to ${dupId.name || 'another employee'}.`;
+        return `Duplicate Employee: Employee ID "${trimmedIdNum}" is already assigned to ${dupId.name || 'another employee'}.`;
       }
     }
 
-    if (cleanUsername) {
+    if (trimmedUsername) {
       const dupUser = liveRecords.find(
-        e => e.id !== editId && (e.username || '').trim().toLowerCase() === cleanUsername
+        e => e.id !== editId && safeStr(e.username).trim().toLowerCase() === trimmedUsername
       );
       if (dupUser) {
-        return `Duplicate Employee: Username "${cleanUsername}" is already taken.`;
+        return `Duplicate Employee: Username "${trimmedUsername}" is already taken.`;
       }
     }
 
-    if (!editId && (!form.password || form.password.length < 6)) {
+    if (!editId && (!form.password || String(form.password).length < 6)) {
       return 'Account Password is required and must be at least 6 characters.';
     }
-    if (form.password && form.password.length < 6) {
+    if (form.password && String(form.password).length < 6) {
       return 'Account Password must be at least 6 characters.';
     }
 
@@ -609,7 +632,37 @@ export default function Employees() {
     }
   };
 
+  // Background cleanup for Fixed Site Employees (runs asynchronously AFTER modal closes so it never delays UI or causes false errors)
+  const cleanupFixedEmployeeAssignments = async ({ email, idNum, name }) => {
+    const collectionsToCheck = ['Assignments', 'assignments'];
+    const emailLower = safeStr(email).trim().toLowerCase();
+    const idLower = safeStr(idNum).trim().toLowerCase();
+    const nameLower = safeStr(name).trim().toLowerCase();
+    for (const colName of collectionsToCheck) {
+      try {
+        const snap = await getDocs(collection(db, colName));
+        for (const d of snap.docs) {
+          const data = d.data() || {};
+          const dEmail = safeStr(data.empEmail || data.employeeEmail).trim().toLowerCase();
+          const dId = safeStr(data.empId || data.employeeId).trim().toLowerCase();
+          const dName = safeStr(data.empName || data.employeeName).trim().toLowerCase();
+          const isMatch = (emailLower && dEmail === emailLower) ||
+                          (idLower && dId === idLower) ||
+                          (nameLower && dName === nameLower);
+          if (isMatch) {
+            await deleteDoc(doc(db, colName, d.id)).catch(() => {});
+          }
+        }
+      } catch (_) {
+        // Non-fatal: user may not have Assignments permission or collection may be empty
+      }
+    }
+  };
+
   const handleSave = async () => {
+    // Synchronous double-submit guard so rapid clicks can never fire a second save that collides with the first
+    if (savingRef.current || isSaving) return;
+
     setSaveError('');
     // 1. Immediate client-side check before any Firestore calls
     const preErr = validateEmployeeForm(rawEmployees);
@@ -618,11 +671,27 @@ export default function Employees() {
       return showToast('Validation Error', preErr, 'error');
     }
 
+    savingRef.current = true;
     setIsSaving(true);
+    let savedSuccessfully = false;
+    let shouldCleanupFixed = false;
+    let cleanupTarget = null;
+
     try {
-      // 2. Authoritative live Firestore duplicate check BEFORE creating/updating (Requirement 2: NEVER save after duplicate error)
-      const liveSnap = await getDocs(collection(db, 'employees'));
-      const liveRecords = liveSnap.docs.map(d => ({ id: d.id, ...d.data() }));
+      const trimmedName = safeStr(form.name).trim();
+      const trimmedEmail = safeStr(form.email).trim().toLowerCase();
+      const trimmedIdNum = safeStr(form.idNum).trim();
+      const trimmedUsername = safeStr(form.username).trim().toLowerCase();
+
+      // 2. Authoritative live Firestore duplicate check BEFORE creating/updating (NEVER save after duplicate error)
+      let liveRecords = rawEmployees;
+      try {
+        const liveSnap = await getDocs(collection(db, 'employees'));
+        liveRecords = liveSnap.docs.map(d => ({ id: d.id, ...d.data() }));
+      } catch (liveErr) {
+        console.warn('Live duplicate lookup fallback to local snapshot:', liveErr?.message);
+      }
+
       const liveDupErr = validateEmployeeForm(liveRecords);
       if (liveDupErr) {
         setSaveError(liveDupErr);
@@ -631,7 +700,7 @@ export default function Employees() {
       }
 
       const isMobile = form.workType === 'Mobile Field Employee';
-      const isFixed = form.workType === 'Fixed Site Employee';
+      const isFixed = !isMobile;
       const existing = editId ? liveRecords.find(e => e.id === editId) : null;
 
       const sStartFormatted = to12hTime(form.shiftStart || '08:00');
@@ -642,18 +711,22 @@ export default function Employees() {
         : ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'];
 
       let createdUid = existing?.uid || null;
-      if (form.password && cleanEmail) {
-        const authRes = await createSecondaryAuthUser(cleanEmail, form.password);
-        if (authRes?.uid) createdUid = authRes.uid;
+      if (form.password && trimmedEmail) {
+        try {
+          const authRes = await createSecondaryAuthUser(trimmedEmail, String(form.password));
+          if (authRes?.uid) createdUid = authRes.uid;
+        } catch (authErr) {
+          console.warn('Secondary auth provisioning warning (non-fatal):', authErr?.message);
+        }
       }
 
-      const dataToSave = stampCompany({
+      const rawPayload = stampCompany({
         ...form,
         companyId: existing?.companyId || form.companyId || undefined,
-        name: (form.name || '').trim(),
-        email: cleanEmail,
-        username: cleanUsername,
-        idNum: cleanIdNum,
+        name: trimmedName,
+        email: trimmedEmail,
+        username: trimmedUsername,
+        idNum: trimmedIdNum,
         ...(createdUid ? { uid: createdUid } : {}),
         assignedSites: isMobile ? (existing?.assignedSites || []) : (form.assignedSite ? [form.assignedSite] : []),
         assignedSite: isMobile ? (existing?.assignedSite || '') : (form.assignedSite || ''),
@@ -669,59 +742,54 @@ export default function Employees() {
         updatedAt: Date.now(),
       });
 
+      const dataToSave = sanitizeFirestorePayload(rawPayload);
+
       if (editId) {
         await updateDoc(doc(db, 'employees', editId), dataToSave);
+        savedSuccessfully = true;
+        setModal(false);
+        setEditId(null);
+        setForm(EMPTY);
+        setSaveError('');
         showToast('Employee Updated', `${dataToSave.name} saved to Cloud Firestore.`, 'success');
       } else {
         const nowStr = new Date().toLocaleString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: 'numeric', hour12: true });
-        const newEmp = {
+        const newEmp = sanitizeFirestorePayload({
           ...dataToSave,
           faceRegistered: false,
           faceReferencePhoto: null,
           joined: nowStr.replace(', ', '\n'),
           profilePic: null,
           createdAt: Date.now(),
-        };
+        });
         await addDoc(collection(db, 'employees'), newEmp);
+        savedSuccessfully = true;
+        setModal(false);
+        setEditId(null);
+        setForm(EMPTY);
+        setSaveError('');
         showToast('Employee Created', `${dataToSave.name} created successfully.`, 'success');
       }
 
-      // Fixed Site Employees have their assigned site set directly on the Employees page;
-      // ensure no duplicate records exist in Assignments / assignments for Fixed Site Employees.
       if (isFixed) {
-        try {
-          const collectionsToCheck = ['Assignments', 'assignments'];
-          const cleanNameLower = (dataToSave.name || '').toLowerCase();
-          for (const colName of collectionsToCheck) {
-            try {
-              const snap = await getDocs(collection(db, colName));
-              for (const d of snap.docs) {
-                const data = d.data();
-                const dEmail = (data.empEmail || data.employeeEmail || '').toLowerCase();
-                const dId = (data.empId || data.employeeId || '').toString().toLowerCase();
-                const dName = (data.empName || data.employeeName || '').toLowerCase();
-                const isMatch = (cleanEmail && dEmail === cleanEmail) ||
-                                (cleanIdNum && dId === cleanIdNum.toLowerCase()) ||
-                                (cleanNameLower && dName === cleanNameLower);
-                if (isMatch) {
-                  await deleteDoc(doc(db, colName, d.id)).catch(() => {});
-                }
-              }
-            } catch (err) {
-              console.warn(`Error cleaning fixed employee from ${colName}:`, err);
-            }
-          }
-        } catch (asgErr) {
-          console.warn('Assignments cleanup warning:', asgErr);
-        }
+        shouldCleanupFixed = true;
+        cleanupTarget = { email: trimmedEmail, idNum: trimmedIdNum, name: dataToSave.name };
       }
-
-      setModal(false);
     } catch (e) {
       console.warn('Save error:', e);
-      showToast('Save Failed', e.message || 'Failed to save employee', 'error');
+      if (!savedSuccessfully) {
+        const msg = e?.message || 'Failed to save employee';
+        setSaveError(msg);
+        showToast('Save Failed', msg, 'error');
+      }
     } finally {
+      savingRef.current = false;
       setIsSaving(false);
+    }
+
+    // Run optional Fixed Site Assignments cleanup asynchronously after modal has already closed
+    if (savedSuccessfully && shouldCleanupFixed && cleanupTarget) {
+      cleanupFixedEmployeeAssignments(cleanupTarget).catch(() => {});
     }
   };
 
@@ -837,7 +905,7 @@ export default function Employees() {
                         <td style={{ padding:'12px 14px' }}>
                           <div style={{ display:'flex', alignItems:'center', gap:10 }}>
                             <div style={{ width:34, height:34, borderRadius:'50%', background:'#EFF6FF', display:'flex', alignItems:'center', justifyContent:'center', color:'#1E5ADB', fontWeight:700, fontSize:12, flexShrink:0, overflow:'hidden' }}>
-                              {emp.profilePic ? <img src={emp.profilePic} alt={emp.name} style={{ width:'100%', height:'100%', objectFit:'cover' }} /> : (emp.name || 'Emp').split(' ').map(n=>n[0]).join('').substring(0,2)}
+                              {emp.profilePic ? <img src={emp.profilePic} alt={emp.name} style={{ width:'100%', height:'100%', objectFit:'cover' }} /> : (safeStr(emp.name || 'Emp').trim().split(/\s+/).filter(Boolean).map(n => n[0]).join('').substring(0, 2).toUpperCase() || 'EM')}
                             </div>
                             <div>
                               <div style={{ fontWeight:600, color:'#111827', display:'flex', alignItems:'center', gap:6 }}>
@@ -1345,6 +1413,8 @@ export default function Employees() {
               </div>
 
               <button
+                type="button"
+                disabled={isSaving}
                 onClick={() => setModal(false)}
                 style={{
                   width: 34,
@@ -1690,6 +1760,7 @@ export default function Employees() {
               gap: 12
             }}>
               <button
+                type="button"
                 onClick={() => setModal(false)}
                 disabled={isSaving}
                 style={{
@@ -1700,6 +1771,7 @@ export default function Employees() {
                 Cancel
               </button>
               <button
+                type="button"
                 onClick={handleSave}
                 disabled={isSaving || Boolean(duplicateEmailEmployee) || Boolean(duplicateIdEmployee) || Boolean(duplicateUsernameEmployee)}
                 style={{

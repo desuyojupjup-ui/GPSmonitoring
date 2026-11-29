@@ -57,6 +57,14 @@ export function CompanyProvider({ user, children }) {
   const isPlatformUser = isDeveloper(user);
   const userCompanyId = user?.companyId || DEFAULT_COMPANY_ID;
 
+  // Synchronously align Firestore tenant query scope before child useEffects mount on fresh login
+  if (user) {
+    setActiveTenantScope({
+      companyId: isPlatformUser ? null : userCompanyId,
+      isPlatform: isPlatformUser,
+    });
+  }
+
   const [companies, setCompanies] = useState([]);
   const [selectedCompanyId, setSelectedCompanyId] = useState(() => (isPlatformUser ? 'ALL' : userCompanyId));
 

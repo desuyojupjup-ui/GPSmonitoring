@@ -431,6 +431,12 @@ export const authenticateAdminUser = async (email, password) => {
   const activeAuthUid = nativeAuthUser?.uid || auth?.currentUser?.uid || account.id;
   await syncUserProfileForSecurityRules(activeAuthUid, account);
 
+  // Align Firestore tenant query scope synchronously before React navigates to portal routes
+  setActiveTenantScope({
+    companyId: isDevAccount ? null : (account.companyId || 'company_default'),
+    isPlatform: isDevAccount,
+  });
+
   return {
     user: {
       uid: activeAuthUid,
@@ -477,6 +483,7 @@ export const signOut = async (authInstance) => {
     localStorage.removeItem('subai_admin_user');
     localStorage.removeItem('subai_active_company_id');
   }
+  setActiveTenantScope({ companyId: null, isPlatform: true });
   if (isRealFirebaseConfigured) {
     return await realSignOut(authInstance || auth);
   }
