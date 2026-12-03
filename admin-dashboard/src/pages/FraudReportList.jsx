@@ -85,8 +85,50 @@ const CustomSteppedTooltip = ({ active, payload }) => {
   return null;
 };
 
+// Safely parse Firestore Timestamp, { seconds }, epoch ms/sec, Date, or ISO string
+function parseFraudTimestamp(raw) {
+  if (!raw) return null;
+  if (raw instanceof Date) return isNaN(raw.getTime()) ? null : raw;
+  if (typeof raw?.toDate === 'function') {
+    try {
+      const d = raw.toDate();
+      return d instanceof Date && !isNaN(d.getTime()) ? d : null;
+    } catch (_) {
+      return null;
+    }
+  }
+  if (typeof raw?.seconds === 'number') {
+    const d = new Date(raw.seconds * 1000 + Math.floor((raw.nanoseconds || 0) / 1e6));
+    return isNaN(d.getTime()) ? null : d;
+  }
+  if (typeof raw?._seconds === 'number') {
+    const d = new Date(raw._seconds * 1000 + Math.floor((raw._nanoseconds || 0) / 1e6));
+    return isNaN(d.getTime()) ? null : d;
+  }
+  if (typeof raw === 'number') {
+    const ms = raw > 1e12 ? raw : raw * 1000;
+    const d = new Date(ms);
+    return isNaN(d.getTime()) ? null : d;
+  }
+  const d = new Date(raw);
+  return isNaN(d.getTime()) ? null : d;
+}
+
+function formatFraudTimestamp(raw) {
+  const d = parseFraudTimestamp(raw);
+  if (!d) return '—';
+  return d.toLocaleString([], {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true,
+  });
+}
+
 export default function FraudReportList() {
-  const { matchesCompany } = useCompany();
+  const { matchesCompany, activeCompanyId } = useCompany();
   const [reports, setReports] = useState([]);
   const [securityEvents, setSecurityEvents] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -122,7 +164,7 @@ export default function FraudReportList() {
       );
       return () => { unsubSE(); unsubFR(); };
     } catch (e) { setLoading(false); }
-  }, []);
+  }, [activeCompanyId]);
 
   // Merge security_events (primary) + legacy fraud_reports (no duplication)
   const allReports = useMemo(() => {
@@ -153,7 +195,7 @@ export default function FraudReportList() {
       reviewedBy: e.reviewedBy,
       reviewedAt: e.reviewedAt,
       adminNotes: e.adminNotes,
-      timestamp: e.createdAt || e.timestamp,
+      timestamp: e.createdAt || e.timestamp || e.detectedAt || e.reportedAt || null,
       _source: 'security_events',
       _raw: e,
     }));
@@ -164,12 +206,13 @@ export default function FraudReportList() {
         ...r,
         companyId: r.companyId || DEFAULT_COMPANY_ID,
         violationType: r.violationType || r.category,
+        timestamp: r.timestamp || r.createdAt || r.detectedAt || r.reportedAt || null,
         _source: 'fraud_reports',
       });
     });
     return Array.from(map.values()).sort((a, b) => {
-      const ta = a.timestamp?.toDate ? a.timestamp.toDate() : new Date(a.timestamp || 0);
-      const tb = b.timestamp?.toDate ? b.timestamp.toDate() : new Date(b.timestamp || 0);
+      const ta = parseFraudTimestamp(a.timestamp)?.getTime() || 0;
+      const tb = parseFraudTimestamp(b.timestamp)?.getTime() || 0;
       return tb - ta;
     });
   }, [securityEvents, reports, matchesCompany]);
@@ -297,7 +340,8 @@ export default function FraudReportList() {
   // Chart 3: Events by hour from today (real data)
   const hourBuckets = {};
   allReports.forEach(r => {
-    const ts = r.timestamp?.toDate ? r.timestamp.toDate() : new Date(r.timestamp || 0);
+    const ts = parseFraudTimestamp(r.timestamp);
+    if (!ts) return;
     const h = ts.getHours();
     const label = `${String(h).padStart(2,'0')}:00`;
     hourBuckets[label] = (hourBuckets[label] || 0) + 1;
@@ -491,8 +535,8 @@ export default function FraudReportList() {
                           {item.status || 'Unresolved'}
                         </span>
                       </td>
-                      <td className="security-col-optional-tablet" style={{ color: '#64748B' }}>
-                        {new Date(item.timestamp || Date.now()).toLocaleString()}
+                      <td className="security-col-optional-tablet" style={{ color: '#64748B', whiteSpace: 'nowrap' }}>
+                        {formatFraudTimestamp(item.timestamp)}
                       </td>
                       <td style={{ textAlign: 'right' }}>
                         <button
@@ -793,6 +837,10 @@ export default function FraudReportList() {
                 <span style={{ color: '#64748B', fontWeight: 600 }}>Site</span>
                 <span style={{ fontWeight: 600 }}>{selectedReport.siteName}</span>
               </div>}
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <span style={{ color: '#64748B', fontWeight: 600 }}>Detected At</span>
+                <span style={{ fontWeight: 600 }}>{formatFraudTimestamp(selectedReport.timestamp)}</span>
+              </div>
             </div>
 
             {/* Description */}
@@ -841,7 +889,7 @@ export default function FraudReportList() {
             {/* Reviewed Info */}
             {selectedReport.reviewedBy && (
               <div style={{ background: '#EFF6FF', border: '1px solid #BFDBFE', borderRadius: 10, padding: 12, marginBottom: 16, fontSize: 12, color: '#1E40AF' }}>
-                Reviewed by <strong>{selectedReport.reviewedBy}</strong> · {selectedReport.reviewedAt ? new Date(selectedReport.reviewedAt).toLocaleString() : '—'}
+                Reviewed by <strong>{selectedReport.reviewedBy}</strong> · {formatFraudTimestamp(selectedReport.reviewedAt)}
                 {selectedReport.adminNotes && <div style={{ marginTop: 6, color: '#334155' }}><strong>Notes:</strong> {selectedReport.adminNotes}</div>}
               </div>
             )}
