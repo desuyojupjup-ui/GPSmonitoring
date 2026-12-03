@@ -56,6 +56,7 @@ function resolveVerificationStatus(item) {
   if (lower === 'pending' && item.expiresAt && Date.now() > Number(item.expiresAt)) {
     return 'Expired';
   }
+  if (lower === 'registered' || lower === 'enrolled') return 'Registered';
   if (lower === 'successful' || lower === 'verified') return 'Verified';
   if (lower === 'failed' || lower === 'rejected') return 'Failed';
   if (lower === 'expired' || lower === 'missed') return 'Expired';
@@ -63,34 +64,44 @@ function resolveVerificationStatus(item) {
   return rawStatus || 'Pending';
 }
 
+function parseTimestamp(rawTs) {
+  if (!rawTs) return new Date();
+  if (typeof rawTs?.toDate === 'function') {
+    const d = rawTs.toDate();
+    if (!isNaN(d.getTime())) return d;
+  } else if (typeof rawTs?.seconds === 'number') {
+    const d = new Date(rawTs.seconds * 1000);
+    if (!isNaN(d.getTime())) return d;
+  } else if (typeof rawTs === 'number' || typeof rawTs === 'string') {
+    const d = new Date(rawTs);
+    if (!isNaN(d.getTime())) return d;
+  }
+  return new Date();
+}
+
 function normalizeVerification(item) {
   const empName = item.employeeName || item.employee_name || item.name || item.empName || 'Staff Member';
   const empId = item.employeeId || item.employee_id || item.empId || 'N/A';
   const status = resolveVerificationStatus(item);
   const rawScore = item.confidenceScore ?? item.score;
-  const score = rawScore != null && !isNaN(Number(rawScore)) ? Number(rawScore) : (status === 'Verified' ? 90 : 0);
+  const score = rawScore != null && !isNaN(Number(rawScore))
+    ? Number(rawScore)
+    : (status === 'Registered' ? 100 : status === 'Verified' ? 90 : 0);
   const loc = item.location || item.siteName || item.site_name || item.site || '—';
-  const trigger = item.triggerType || item.type || item.action || 'Admin Verification Request';
+  const trigger = item.triggerType || item.type || item.action || (status === 'Registered' ? 'face_registration' : 'Admin Verification Request');
 
-  let photo = item.capturedImageUrl || item.imageRef || item.selfieUrl || item.photo || item.photoUrl || item.image || null;
+  let photo = item.capturedImageUrl || item.faceReferencePhoto || item.imageRef || item.selfieUrl || item.photo || item.photoUrl || item.image || null;
   if (typeof photo === 'string' && photo.startsWith('file://')) {
     photo = null;
   }
 
-  let rawTs = item.timestamp || item.requestedAt || item.createdAt || item.date;
-  let formattedTs = new Date();
-  if (rawTs) {
-    if (typeof rawTs?.toDate === 'function') formattedTs = rawTs.toDate();
-    else if (typeof rawTs?.seconds === 'number') formattedTs = new Date(rawTs.seconds * 1000);
-    else if (typeof rawTs === 'number' || typeof rawTs === 'string') {
-      const d = new Date(rawTs);
-      if (!isNaN(d.getTime())) formattedTs = d;
-    }
-  }
+  const formattedTs = parseTimestamp(item.timestamp || item.submittedAt || item.faceRegisteredAt || item.requestedAt || item.createdAt || item.date);
 
   return {
     id: item.id,
-    verificationRequestId: item.verificationRequestId || item.id,
+    isProfileRegistration: Boolean(item.isProfileRegistration),
+    employeeDocId: item.employeeDocId || item.empDocId || null,
+    verificationRequestId: item.verificationRequestId || item.verificationId || item.id,
     companyId: item.companyId || DEFAULT_COMPANY_ID,
     employeeName: empName,
     employeeId: empId,
@@ -109,7 +120,7 @@ function normalizeVerification(item) {
 }
 
 export default function FacialVerificationList() {
-  const { matchesCompany, stampCompany } = useCompany();
+  const { matchesCompany, stampCompany, activeCompanyId } = useCompany();
   const [rawFvRecords, setRawFvRecords] = useState([]);
   const [rawEmployees, setRawEmployees] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -158,14 +169,57 @@ export default function FacialVerificationList() {
       setLoading(false);
     }
     return () => { unsubFV(); unsubEmp(); };
-  }, []);
+  }, [activeCompanyId]);
 
   const combinedVerifications = useMemo(() => {
-    return rawFvRecords
+    const fvItems = rawFvRecords
       .filter(matchesCompany)
-      .map(raw => normalizeVerification(raw))
-      .sort((a, b) => b.timestamp.getTime() - a.timestamp.getTime());
-  }, [rawFvRecords, matchesCompany]);
+      .map(raw => normalizeVerification(raw));
+
+    // Include registered employee face enrollments that don't yet have a dedicated face_registration doc
+    const hasRegDocFor = (emp) => {
+      const empEmail = (emp.email || '').trim().toLowerCase();
+      const empIdNum = (emp.idNum || '').toString().trim().toLowerCase();
+      return fvItems.some((item) => {
+        if (item.status !== 'Registered' && item.triggerType !== 'face_registration') return false;
+        const r = item._raw || {};
+        const rDocId = (r.employeeDocId || '').toString();
+        const rEmpId = (item.employeeId || '').toString().trim().toLowerCase();
+        const rEmail = (r.employeeEmail || r.email || '').trim().toLowerCase();
+        return (rDocId && rDocId === emp.id) ||
+               (empIdNum && rEmpId === empIdNum) ||
+               (rEmpId === emp.id.toLowerCase()) ||
+               (empEmail && rEmail === empEmail);
+      });
+    };
+
+    const profileRegItems = employees
+      .filter((emp) => Boolean(emp.faceRegistered && emp.faceReferencePhoto) && !hasRegDocFor(emp))
+      .map((emp) => normalizeVerification({
+        id: `emp_reg_${emp.id}`,
+        isProfileRegistration: true,
+        employeeDocId: emp.id,
+        verificationRequestId: `FACE-REG-${emp.idNum || emp.id.slice(0, 8)}`,
+        companyId: emp.companyId || DEFAULT_COMPANY_ID,
+        employeeId: emp.idNum || emp.id,
+        employeeName: emp.name || 'Employee',
+        employeeEmail: emp.email || '',
+        employeeType: emp.workType || emp.type || 'Employee',
+        location: emp.assignedSite || 'Assigned Worksite',
+        siteName: emp.assignedSite || 'Assigned Worksite',
+        triggerType: 'face_registration',
+        status: 'Registered',
+        verificationStatus: 'Registered',
+        verificationResult: 'Registered',
+        confidenceScore: 100,
+        capturedImageUrl: emp.faceReferencePhoto,
+        faceReferencePhoto: emp.faceReferencePhoto,
+        requestedBy: 'Mobile App Self-Enrollment',
+        timestamp: emp.faceRegisteredAt || emp.faceUpdatedAt || emp.updatedAt,
+      }));
+
+    return [...fvItems, ...profileRegItems].sort((a, b) => b.timestamp.getTime() - a.timestamp.getTime());
+  }, [rawFvRecords, employees, matchesCompany]);
 
   const filtered = combinedVerifications.filter(v => {
     const q = searchTerm.toLowerCase();
@@ -331,13 +385,25 @@ export default function FacialVerificationList() {
     if (selectedIds.length === 0) return;
     const confirmed = await showConfirmDelete(
       `Delete ${selectedIds.length} Selected Record(s)?`,
-      `Are you sure you want to permanently delete ${selectedIds.length} verification record(s) from Firestore?`
+      `Are you sure you want to permanently remove ${selectedIds.length} selected facial record(s) from Firestore?`
     );
     if (confirmed) {
       try {
-        await Promise.all(selectedIds.map(id => deleteDoc(doc(db, 'facial_verifications', id))));
+        const itemsById = new Map(combinedVerifications.map(v => [v.id, v]));
+        await Promise.all(selectedIds.map(id => {
+          const item = itemsById.get(id);
+          if (item?.isProfileRegistration && item.employeeDocId) {
+            return updateDoc(doc(db, 'employees', item.employeeDocId), {
+              faceRegistered: false,
+              faceReferencePhoto: null,
+              faceReferenceSignature: null,
+              faceRegisteredAt: null,
+            });
+          }
+          return deleteDoc(doc(db, 'facial_verifications', id));
+        }));
         setSelectedIds([]);
-        showToast('success', 'Bulk Delete Successful', `${selectedIds.length} verification record(s) deleted.`);
+        showToast('success', 'Bulk Delete Successful', `${selectedIds.length} record(s) removed.`);
       } catch (err) {
         showToast('error', 'Bulk Delete Failed', err.message || 'Error deleting verification records.');
       }
@@ -345,14 +411,27 @@ export default function FacialVerificationList() {
   };
 
   const handleSingleDelete = async (item) => {
+    const isProfileReg = Boolean(item.isProfileRegistration && item.employeeDocId);
     const confirmed = await showConfirmDelete(
-      `Delete Record for ${item.employeeName}?`,
-      'Are you sure you want to permanently remove this verification record from Firestore?'
+      isProfileReg ? `Reset Registered Face for ${item.employeeName}?` : `Delete Record for ${item.employeeName}?`,
+      isProfileReg
+        ? `This will clear ${item.employeeName}'s registered face reference so they must re-register on the mobile app.`
+        : 'Are you sure you want to permanently remove this verification record from Firestore?'
     );
     if (confirmed) {
       try {
-        await deleteDoc(doc(db, 'facial_verifications', item.id));
-        showToast('success', 'Record Deleted', `Verification record removed for ${item.employeeName}.`);
+        if (isProfileReg) {
+          await updateDoc(doc(db, 'employees', item.employeeDocId), {
+            faceRegistered: false,
+            faceReferencePhoto: null,
+            faceReferenceSignature: null,
+            faceRegisteredAt: null,
+          });
+          showToast('success', 'Face Registration Cleared', `${item.employeeName} can now register a new face reference.`);
+        } else {
+          await deleteDoc(doc(db, 'facial_verifications', item.id));
+          showToast('success', 'Record Deleted', `Verification record removed for ${item.employeeName}.`);
+        }
       } catch (err) {
         showToast('error', 'Delete Failed', err.message || 'Error deleting verification record.');
       }
@@ -362,11 +441,12 @@ export default function FacialVerificationList() {
   // Real KPI metrics (FIXED: no fake `totalCount || 50`!)
   const totalCount = combinedVerifications.length;
   const verifiedCount = combinedVerifications.filter(v => v.status === 'Verified').length;
+  const registeredRecordCount = combinedVerifications.filter(v => v.status === 'Registered').length;
   const pendingCount = combinedVerifications.filter(v => v.status === 'Pending').length;
   const failedCount = combinedVerifications.filter(v => v.status === 'Failed').length;
   const expiredCount = combinedVerifications.filter(v => v.status === 'Expired').length;
   const completedCount = verifiedCount + failedCount;
-  const passRate = completedCount > 0 ? Math.round((verifiedCount / completedCount) * 100) : 0;
+  const passRate = completedCount > 0 ? Math.round((verifiedCount / completedCount) * 100) : (registeredRecordCount > 0 ? 100 : 0);
   const scoredRecords = combinedVerifications.filter(v => v.confidenceScore > 0);
   const avgConfidence = scoredRecords.length > 0
     ? Math.round(scoredRecords.reduce((acc, v) => acc + v.confidenceScore, 0) / scoredRecords.length)
@@ -375,9 +455,9 @@ export default function FacialVerificationList() {
 
   const matchPieData = [
     { name: 'Verified', value: verifiedCount, color: '#10B981', pct: totalCount ? Math.round((verifiedCount / totalCount) * 100) : 0 },
+    { name: 'Registered', value: registeredRecordCount, color: '#3B82F6', pct: totalCount ? Math.round((registeredRecordCount / totalCount) * 100) : 0 },
     { name: 'Pending', value: pendingCount, color: '#F59E0B', pct: totalCount ? Math.round((pendingCount / totalCount) * 100) : 0 },
-    { name: 'Failed', value: failedCount, color: '#EF4444', pct: totalCount ? Math.round((failedCount / totalCount) * 100) : 0 },
-    { name: 'Expired', value: expiredCount, color: '#94A3B8', pct: totalCount ? Math.round((expiredCount / totalCount) * 100) : 0 },
+    { name: 'Failed', value: failedCount + expiredCount, color: '#EF4444', pct: totalCount ? Math.round(((failedCount + expiredCount) / totalCount) * 100) : 0 },
   ];
 
   const confRange95 = scoredRecords.filter(v => v.confidenceScore >= 95).length;
@@ -496,6 +576,7 @@ export default function FacialVerificationList() {
               style={{ height: '40px', padding: '0 14px', borderRadius: '8px', border: '1px solid #E2E8F0', backgroundColor: 'white', fontWeight: 600, color: '#334155', cursor: 'pointer' }}
             >
               <option value="All">All Statuses</option>
+              <option value="Registered">Registered</option>
               <option value="Pending">Pending</option>
               <option value="Verified">Verified</option>
               <option value="Failed">Failed</option>
@@ -561,6 +642,7 @@ export default function FacialVerificationList() {
                     const isSelected = selectedIds.includes(item.id);
                     const badgeStyle =
                       item.status === 'Verified' ? { bg: '#D1FAE5', color: '#065F46' } :
+                      item.status === 'Registered' ? { bg: '#DBEAFE', color: '#1E40AF' } :
                       item.status === 'Pending' ? { bg: '#FEF3C7', color: '#92400E' } :
                       item.status === 'Expired' ? { bg: '#F1F5F9', color: '#475569' } :
                       { bg: '#FEE2E2', color: '#991B1B' };
@@ -570,8 +652,24 @@ export default function FacialVerificationList() {
                           <input type="checkbox" checked={isSelected} onChange={() => toggleSelectOne(item.id)} style={{ cursor: 'pointer', accentColor: '#1E5ADB', width: 15, height: 15 }} />
                         </td>
                         <td style={{ fontWeight: '600', color: '#0F172A' }}>
-                          <div>{item.employeeName}</div>
-                          <div style={{ fontSize: '11px', color: '#94A3B8', fontWeight: '400' }}>ID: {item.employeeId}</div>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                            {item.photo ? (
+                              <img
+                                src={item.photo}
+                                alt={item.employeeName}
+                                onClick={() => setSelectedItem(item)}
+                                style={{ width: 32, height: 32, borderRadius: '50%', objectFit: 'cover', border: '2px solid #DBEAFE', flexShrink: 0, cursor: 'pointer' }}
+                              />
+                            ) : (
+                              <div style={{ width: 32, height: 32, borderRadius: '50%', background: '#EFF6FF', color: '#1E5ADB', fontWeight: 700, fontSize: 11, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+                                {(item.employeeName || 'EM').split(/\s+/).filter(Boolean).map(n => n[0]).join('').slice(0, 2).toUpperCase()}
+                              </div>
+                            )}
+                            <div>
+                              <div>{item.employeeName}</div>
+                              <div style={{ fontSize: '11px', color: '#94A3B8', fontWeight: '400' }}>ID: {item.employeeId}</div>
+                            </div>
+                          </div>
                         </td>
                         <td className="security-col-optional-tablet" style={{ color: '#475569', textTransform: 'capitalize' }}>
                           {(item.triggerType || '').replace(/_/g, ' ')}
@@ -902,7 +1000,24 @@ export default function FacialVerificationList() {
               </div>
             )}
 
-            {selectedItem.status !== 'Verified' && (
+            {selectedItem.status === 'Registered' ? (
+              <div style={{ background: '#EFF6FF', borderRadius: 12, padding: 14, border: '1px solid #BFDBFE', marginBottom: 14, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                <div style={{ fontSize: 12.5, color: '#1E40AF', fontWeight: 600 }}>
+                  Face reference is enrolled and ready for live identity checks.
+                </div>
+                <button
+                  onClick={() => {
+                    const matchedEmp = employees.find(e => e.id === selectedItem.employeeDocId || (e.email && e.email.toLowerCase() === (selectedItem._raw?.employeeEmail || '').toLowerCase()) || e.idNum === selectedItem.employeeId);
+                    setSelectedItem(null);
+                    if (matchedEmp) setReqEmployeeId(matchedEmp.id);
+                    setRequestModal(true);
+                  }}
+                  style={{ padding: '8px 14px', background: '#1E5ADB', color: 'white', border: 'none', borderRadius: 8, fontWeight: 700, fontSize: 12, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 6 }}
+                >
+                  <Send size={13} /> Request Live Verification
+                </button>
+              </div>
+            ) : selectedItem.status !== 'Verified' && (
               <div style={{ background: '#F8FAFC', borderRadius: 12, padding: 14, border: '1px solid #E2E8F0', marginBottom: 14 }}>
                 <div style={{ fontWeight: 800, color: '#0F172A', marginBottom: 8, fontSize: 14, display: 'flex', alignItems: 'center', gap: 6 }}>
                   <ClipboardCheck size={16} color="#4F46E5" /> Manual Override / Review

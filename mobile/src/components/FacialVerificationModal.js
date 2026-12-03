@@ -268,6 +268,34 @@ export default function FacialVerificationModal({
           }
         }
 
+        // Also record face registration inside facial_verifications so Admin Facial Verifications displays it immediately
+        await addDoc(collection(db, 'facial_verifications'), {
+          companyId,
+          verificationId: `REG-${Date.now()}`,
+          verificationRequestId: `face_reg_${emp.id}_${Date.now()}`,
+          employeeId: emp.idNum || emp.id,
+          employeeDocId: emp.id,
+          employeeUid: activeAuthUid,
+          employeeName: emp.name || 'Employee',
+          employeeEmail: (emp.email || '').trim().toLowerCase(),
+          employeeType: emp.workType || emp.employeeType || emp.type || 'Employee',
+          siteId: assignment?.siteId || emp.assignedSiteId || null,
+          siteName: assignment?.siteName || assignment?.site || emp.assignedSite || 'Assigned Worksite',
+          location: assignment?.siteName || assignment?.site || emp.assignedSite || 'Assigned Worksite',
+          capturedImageUrl: photoData,
+          verificationResult: 'Registered',
+          confidenceScore: 100,
+          status: 'Registered',
+          verificationStatus: 'Registered',
+          comparisonReason: 'Initial face reference registered for biometric identity verification.',
+          faceRegistered: true,
+          triggerType: 'face_registration',
+          submittedAt: regTimestamp,
+          completedAt: serverTimestamp(),
+          createdAt: serverTimestamp(),
+          timestamp: serverTimestamp(),
+        }).catch((e) => console.warn('[FacialVerificationModal] face registration log notice:', e?.message));
+
         await addDoc(collection(db, 'ActivityLogs'), {
           companyId,
           employee_id: emp.id,

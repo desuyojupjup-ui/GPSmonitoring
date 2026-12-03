@@ -149,7 +149,9 @@ class LocationLogService {
     }
 
     const unavailable = !servicesEnabled || permissionStatus !== 'granted';
-    const { employee, assignment, attendanceId } = this.activeSession;
+    const session = this.activeSession;
+    if (!this.isRecording || !session) return { available: false };
+    const { employee, assignment, attendanceId } = session;
     const companyId = employee?.companyId || assignment?.companyId || 'company_default';
 
     if (unavailable) {
@@ -368,7 +370,9 @@ class LocationLogService {
     this.lastKnownCoords = { latitude: Number(latitude), longitude: Number(longitude), accuracy };
     this.currentSpeedMs = Number(speed) || 0;
 
-    const { employee, assignment, attendanceId } = this.activeSession;
+    const session = this.activeSession;
+    if (!this.isRecording || !session) return null;
+    const { employee, assignment, attendanceId } = session;
     const companyId = employee?.companyId || assignment?.companyId || 'company_default';
 
     const empWorkType = (employee?.workType || employee?.employeeType || assignment?.employeeType || employee?.type || '').toString().toLowerCase();
@@ -690,39 +694,47 @@ class LocationLogService {
           distanceInterval: 15,
         },
         async (loc) => {
-          if (!this.isRecording || !this.activeSession || !loc?.coords) return;
-          if (await this.enforceMonitoringPeriodWindow()) return;
+          try {
+            if (!this.isRecording || !this.activeSession || !loc?.coords) return;
+            if (await this.enforceMonitoringPeriodWindow()) return;
+            if (!this.isRecording || !this.activeSession) return;
 
-          const { latitude, longitude, accuracy, speed } = loc.coords;
-          this.currentSpeedMs = Number(speed) || 0;
-          this.lastKnownCoords = { latitude, longitude, accuracy };
+            const { latitude, longitude, accuracy, speed } = loc.coords;
+            this.currentSpeedMs = Number(speed) || 0;
+            this.lastKnownCoords = { latitude, longitude, accuracy };
 
-          if (this.monitoringStatus.locationUnavailable) {
-            this.locationDisabledLoggedForEpisode = false;
-            this.emitStatus({
-              monitoringActive: true,
-              locationUnavailable: false,
-              reason: null,
-              message: null,
-            });
-          } else {
-            this.emitStatus({ monitoringActive: true });
-          }
+            if (this.monitoringStatus.locationUnavailable) {
+              this.locationDisabledLoggedForEpisode = false;
+              this.emitStatus({
+                monitoringActive: true,
+                locationUnavailable: false,
+                reason: null,
+                message: null,
+              });
+            } else {
+              this.emitStatus({ monitoringActive: true });
+            }
 
-          await this.checkGeofenceBreach({ latitude, longitude, accuracy, speed });
+            await this.checkGeofenceBreach({ latitude, longitude, accuracy, speed });
 
-          if (Date.now() - this.lastSavedLogTime > Math.max(syncIntervalSec * 1000, 120 * 1000)) {
-            await this.saveLocationLogEntry({
-              employee: this.activeSession.employee,
-              site: this.activeSession.site,
-              assignment: this.activeSession.assignment,
-              attendanceId: this.activeSession.attendanceId,
-              latitude,
-              longitude,
-              accuracy,
-              speed,
-              trigger: 'live_tracking_shift',
-            });
+            const session = this.activeSession;
+            if (!this.isRecording || !session) return;
+
+            if (Date.now() - this.lastSavedLogTime > Math.max(syncIntervalSec * 1000, 120 * 1000)) {
+              await this.saveLocationLogEntry({
+                employee: session.employee,
+                site: session.site,
+                assignment: session.assignment,
+                attendanceId: session.attendanceId,
+                latitude,
+                longitude,
+                accuracy,
+                speed,
+                trigger: 'live_tracking_shift',
+              });
+            }
+          } catch (watchErr) {
+            console.warn('[locationLogService] watchPosition callback notice:', watchErr?.message);
           }
         }
       );
@@ -800,22 +812,30 @@ class LocationLogService {
     await this.startGpsWatcher();
 
     this.intervalId = setInterval(async () => {
-      if (!this.isRecording || !this.activeSession) return;
+      try {
+        if (!this.isRecording || !this.activeSession) return;
 
-      // Requirement 10: Stop automatically once monitoring window ends
-      if (await this.enforceMonitoringPeriodWindow()) return;
+        // Requirement 10: Stop automatically once monitoring window ends
+        if (await this.enforceMonitoringPeriodWindow()) return;
+        if (!this.isRecording || !this.activeSession) return;
 
-      // Requirement 11: Check GPS / location permission health
-      const avail = await this.checkLocationAvailability();
-      if (!avail.available) return;
+        // Requirement 11: Check GPS / location permission health
+        const avail = await this.checkLocationAvailability();
+        if (!avail.available) return;
 
-      await this.captureAndSaveCurrentLocation({
-        employee: this.activeSession.employee,
-        site: this.activeSession.site,
-        assignment: this.activeSession.assignment,
-        attendanceId: this.activeSession.attendanceId,
-        trigger: 'periodic_shift_check',
-      });
+        const session = this.activeSession;
+        if (!this.isRecording || !session) return;
+
+        await this.captureAndSaveCurrentLocation({
+          employee: session.employee,
+          site: session.site,
+          assignment: session.assignment,
+          attendanceId: session.attendanceId,
+          trigger: 'periodic_shift_check',
+        });
+      } catch (tickErr) {
+        console.warn('[locationLogService] periodic check notice:', tickErr?.message);
+      }
     }, PERIODIC_TIMER_MS);
   }
 
