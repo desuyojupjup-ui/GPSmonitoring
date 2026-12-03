@@ -58,6 +58,10 @@ body.dark-mode .sidebar-logo {
   border-bottom-color: #1F2937;
 }
 
+body.dark-mode .sidebar-company-name {
+  color: #F1F5F9;
+}
+
 body.dark-mode .sidebar-toggle-btn {
   background: rgba(255, 255, 255, 0.08) !important;
   color: #94A3B8 !important;
@@ -759,7 +763,17 @@ body.dark-mode .sidebar::-webkit-scrollbar-thumb {
   padding: 16px 20px;
   border-bottom: none;
   margin-bottom: 10px;
-  height: 60px;
+  min-height: 60px;
+}
+
+.sidebar-company-name {
+  font-size: 11px;
+  font-weight: 800;
+  color: #0F172A;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+  white-space: normal;
+  overflow-wrap: break-word;
 }
 
 .logo-icon-box {

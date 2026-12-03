@@ -24,6 +24,7 @@ import {
   where,
   onSnapshot,
   doc,
+  setDoc,
   updateDoc,
   addDoc,
   serverTimestamp,
@@ -39,6 +40,7 @@ import FacialVerificationModal from '../components/FacialVerificationModal';
 import DelayIncidentModal from '../components/DelayIncidentModal';
 import SecurityWarningModal from '../components/SecurityWarningModal';
 import ActionConfirmModal from '../components/ActionConfirmModal';
+import { promptEnableDeviceLocation } from '../components/LocationRequiredModal';
 import { runPreAttendanceChecks } from '../services/securityService';
 import { writeSecurityEvent } from '../services/securityLogger';
 import { getDeviceId } from '../services/deviceInfo';
@@ -1256,8 +1258,10 @@ export default function HomeScreen({ navigation, route, user: propUser }) {
       const attRef = await addDoc(collection(db, 'Attendance'), newAtt);
       const attId = attRef?.id || null;
       currentAttendanceIdRef.current = attId;
-      // Dual-write to lowercase 'attendance' so admin dashboard picks it up
-      await addDoc(collection(db, 'attendance'), { ...newAtt, id: attId }).catch(() => {});
+      // Mirror to lowercase 'attendance' using the EXACT SAME doc ID so checkout/delete stay in sync without duplicates
+      if (attId) {
+        await setDoc(doc(db, 'attendance', attId), { ...newAtt, id: attId, attendanceId: attId }, { merge: true }).catch(() => {});
+      }
 
       // Confirm check-in to user immediately
       Alert.alert('Check In Successful', `Recorded at ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true })}`);
@@ -1403,7 +1407,7 @@ export default function HomeScreen({ navigation, route, user: propUser }) {
       };
 
       await updateDoc(doc(db, 'Attendance', attendance.id), checkoutPayload);
-      await updateDoc(doc(db, 'attendance', attendance.id), checkoutPayload).catch(() => {});
+      await setDoc(doc(db, 'attendance', attendance.id), checkoutPayload, { merge: true }).catch(() => {});
 
       if (earlyInfo.isEarly) {
         Alert.alert(
@@ -1789,25 +1793,36 @@ export default function HomeScreen({ navigation, route, user: propUser }) {
       >
         {/* Requirement 11: Location Disabled Warning Banner */}
         {isCheckedIn && !isCheckedOut && monitoringStatus?.locationUnavailable && (
-          <View style={{
-            flexDirection: 'row',
-            alignItems: 'center',
-            backgroundColor: '#FFFBEB',
-            borderWidth: 1,
-            borderColor: '#FCD34D',
-            borderRadius: 14,
-            padding: 12,
-            marginBottom: 12,
-            gap: 10
-          }}>
-            <Ionicons name="location-outline" size={22} color="#B45309" />
+          <TouchableOpacity
+            activeOpacity={0.85}
+            onPress={() => promptEnableDeviceLocation(
+              String(monitoringStatus?.reason || '').toLowerCase().includes('permission')
+                ? 'permission_denied'
+                : 'services_off'
+            )}
+            style={{
+              flexDirection: 'row',
+              alignItems: 'center',
+              backgroundColor: '#FEF2F2',
+              borderWidth: 1,
+              borderColor: '#FCA5A5',
+              borderRadius: 14,
+              padding: 12,
+              marginBottom: 12,
+              gap: 10
+            }}
+          >
+            <Ionicons name="location-outline" size={22} color="#DC2626" />
             <View style={{ flex: 1 }}>
-              <Text style={{ fontSize: 13, fontWeight: '700', color: '#92400E' }}>Location Tracking Unavailable</Text>
-              <Text style={{ fontSize: 11.5, color: '#B45309', marginTop: 2, lineHeight: 16 }}>
+              <Text style={{ fontSize: 13, fontWeight: '700', color: '#991B1B' }}>Location Tracking Unavailable</Text>
+              <Text style={{ fontSize: 11.5, color: '#B91C1C', marginTop: 2, lineHeight: 16 }}>
                 {monitoringStatus.message || LOCATION_UNAVAILABLE_MESSAGE}
               </Text>
             </View>
-          </View>
+            <View style={{ backgroundColor: '#DC2626', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 }}>
+              <Text style={{ fontSize: 11, fontWeight: '700', color: '#FFFFFF' }}>Turn On</Text>
+            </View>
+          </TouchableOpacity>
         )}
 
         {/* Requirement 10: Monitoring Window Ended Notice (Clock Out Remains Active) */}

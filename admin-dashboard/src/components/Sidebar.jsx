@@ -43,35 +43,84 @@ export default function Sidebar({ collapsed, setCollapsed, mobileOpen, setMobile
   const visibleNavItems = devUser
     ? developerNavItems
     : navItems.filter(item => isPathAllowedForUser(user, item.to));
-  const brandLogoSrc = (!devUser && (companyLogoUrl || activeCompany?.logoUrl)) ? (companyLogoUrl || activeCompany?.logoUrl) : logoImage;
-  const brandLogoAlt = (!devUser && activeCompanyName) ? `${activeCompanyName} Logo` : 'SubAi Logo';
+  const hasCustomLogo = Boolean(!devUser && (companyLogoUrl || activeCompany?.logoUrl));
+  const brandLogoSrc = hasCustomLogo ? (companyLogoUrl || activeCompany?.logoUrl) : logoImage;
+  const displayCompanyName = !devUser ? (activeCompany?.name || activeCompanyName || '') : '';
+  const brandLogoAlt = displayCompanyName ? `${displayCompanyName} Logo` : 'SubAi Logo';
 
   return (
     <aside className={`sidebar ${collapsed ? 'collapsed' : ''} ${mobileOpen ? 'mobile-open' : ''}`}>
-      {/* Logo & Collapse Button Header */}
+      {/* Logo, Company Name & Collapse Button Header */}
       <div className="sidebar-logo" style={{
         display: 'flex',
         alignItems: 'center',
         justifyContent: collapsed ? 'center' : 'space-between',
-        padding: collapsed ? '16px 8px' : '16px 14px 16px 20px',
-        height: 60,
+        gap: collapsed ? 0 : 8,
+        padding: collapsed ? '14px 8px' : '12px 10px 10px 14px',
+        minHeight: 60,
+        height: 'auto',
         position: 'relative'
       }}>
         {!collapsed && (
-          <img
-            src={brandLogoSrc}
-            alt={brandLogoAlt}
-            onError={(e) => { e.currentTarget.src = logoImage; }}
-            style={{ height: 36, maxWidth: 162, width: 'auto', objectFit: 'contain' }}
-          />
+          devUser || !displayCompanyName ? (
+            <img
+              src={logoImage}
+              alt="SubAi Logo"
+              style={{ height: 36, maxWidth: 162, width: 'auto', objectFit: 'contain' }}
+            />
+          ) : (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+                minWidth: 0,
+                flex: 1,
+              }}
+              title={displayCompanyName}
+            >
+              {hasCustomLogo ? (
+                <img
+                  src={brandLogoSrc}
+                  alt={brandLogoAlt}
+                  onError={(e) => { e.currentTarget.src = logoImage; }}
+                  style={{
+                    width: 32,
+                    height: 32,
+                    borderRadius: 8,
+                    objectFit: 'contain',
+                    flexShrink: 0,
+                    background: '#FFFFFF',
+                  }}
+                />
+              ) : (
+                <div style={{
+                  width: 30,
+                  height: 30,
+                  borderRadius: 8,
+                  background: 'rgba(30, 90, 219, 0.1)',
+                  color: '#1E5ADB',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  flexShrink: 0,
+                }}>
+                  <Building2 size={16} />
+                </div>
+              )}
+              <span className="sidebar-company-name">
+                {displayCompanyName}
+              </span>
+            </div>
+          )
         )}
         <button
           onClick={() => setCollapsed(!collapsed)}
-          title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+          title={collapsed ? (displayCompanyName ? `${displayCompanyName} — Expand sidebar` : 'Expand sidebar') : 'Collapse sidebar'}
           className="sidebar-toggle-btn"
           style={{
-            width: 32,
-            height: 32,
+            width: 28,
+            height: 28,
             borderRadius: 8,
             border: 'none',
             background: 'rgba(30, 90, 219, 0.08)',
@@ -84,7 +133,7 @@ export default function Sidebar({ collapsed, setCollapsed, mobileOpen, setMobile
             flexShrink: 0,
           }}
         >
-          {collapsed ? <ChevronsRight size={18} /> : <ChevronsLeft size={18} />}
+          {collapsed ? <ChevronsRight size={16} /> : <ChevronsLeft size={16} />}
         </button>
       </div>
 

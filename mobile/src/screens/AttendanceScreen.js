@@ -7,7 +7,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import * as Location from 'expo-location';
 import {
-  auth, db, collection, onSnapshot, addDoc, updateDoc,
+  auth, db, collection, onSnapshot, addDoc, setDoc, updateDoc,
   doc, serverTimestamp, getDocs, query, orderBy, getCleanEmployeeEmail
 } from '../firebase';
 import { isMobileFieldWithoutSite, checkEarlyCheckout, checkLateCheckout, checkLateCheckIn, isScheduledShiftEnded, resolveShift, isAttendanceRecordFlagged, calculateMonthlyAttendanceMetrics, hasActiveShiftSchedule, hasActiveSiteAssignment, isAssignmentDatePassed, isAssignmentActiveToday, isAssignmentForEmployee } from '../utils/assignmentUtils';
@@ -520,7 +520,9 @@ export default function AttendanceScreen({ navigation, route, user: propUser }) 
       };
       const attRef = await addDoc(collection(db, 'Attendance'), attData);
       const attId = attRef?.id;
-      await addDoc(collection(db, 'attendance'), { ...attData, id: attId }).catch(() => { });
+      if (attId) {
+        await setDoc(doc(db, 'attendance', attId), { ...attData, id: attId, attendanceId: attId }, { merge: true }).catch(() => { });
+      }
 
       Alert.alert('✅ Checked In', `Recorded at ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true })} at ${resolvedSiteName}`);
 
@@ -647,7 +649,7 @@ export default function AttendanceScreen({ navigation, route, user: propUser }) 
       };
 
       await updateDoc(doc(db, 'Attendance', rec.id), checkoutPayload).catch(() => { });
-      await updateDoc(doc(db, 'attendance', rec.id), checkoutPayload).catch(() => { });
+      await setDoc(doc(db, 'attendance', rec.id), checkoutPayload, { merge: true }).catch(() => { });
 
       if (earlyInfo.isEarly) {
         Alert.alert(

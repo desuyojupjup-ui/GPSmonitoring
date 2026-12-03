@@ -31,6 +31,7 @@ import { markPromptAnswered } from '../services/verificationScheduler';
 import { writeSecurityEvent } from '../services/securityLogger';
 import { SECURITY } from '../services/securityConfig';
 import locationLogService from '../services/locationLogService';
+import FaceBiometricEngine from './FaceBiometricEngine';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // FacialVerificationModal (Requirements 7, 8 & 9)
@@ -42,75 +43,82 @@ import locationLogService from '../services/locationLogService';
 // ─────────────────────────────────────────────────────────────────────────────
 
 export const FACE_REG_REQUIRED_MSG = 'Face registration required before verification.';
+export const FACE_MATCH_DISTANCE_THRESHOLD = 0.50; // Strict ResNet-34 128-D Euclidean cutoff (same person ~0.20–0.46; different person ~0.58–0.95+)
 
 function generateVerificationId() {
   return `VID-${Date.now()}-${Math.random().toString(36).substring(2, 7).toUpperCase()}`;
 }
 
 /**
- * Compute a compact, deterministic 64-bin feature signature from a base64 image payload.
- * Used to verify the captured selfie against the employee's registered face reference.
+ * Compare two 128-dimensional ResNet-34 face embedding descriptors using Euclidean distance.
+ * Rejects different people, non-face photos, and malformed/legacy non-biometric signatures.
  */
-export function computeFaceSignature(rawInput) {
-  if (!rawInput || typeof rawInput !== 'string') return null;
-  const clean = rawInput.includes(',') ? rawInput.split(',')[1] : rawInput;
-  if (!clean || clean.length < 120) return null;
-
-  const bins = new Array(64).fill(0);
-  const step = Math.max(1, Math.floor(clean.length / 4096));
-  let sampled = 0;
-
-  for (let i = 0; i < clean.length; i += step) {
-    const code = clean.charCodeAt(i);
-    bins[code % 64] += 1;
-    sampled += 1;
+export function compareFaceDescriptors(refDescriptor, liveDescriptor) {
+  if (
+    !Array.isArray(refDescriptor) ||
+    !Array.isArray(liveDescriptor) ||
+    refDescriptor.length !== 128 ||
+    liveDescriptor.length !== 128
+  ) {
+    return {
+      matched: false,
+      confidenceScore: 0,
+      distance: 1,
+      reason: 'Missing valid 128-D facial biometric descriptor.',
+    };
   }
 
-  if (sampled === 0) return null;
-  const norm = Math.sqrt(bins.reduce((acc, v) => acc + v * v, 0)) || 1;
-  const vector = bins.map((v) => Number((v / norm).toFixed(5)));
-
-  return {
-    version: 1,
-    byteLength: clean.length,
-    vector,
-  };
-}
-
-/**
- * Deterministic similarity comparison between registered face reference signature
- * and newly captured verification selfie signature.
- */
-export function compareFaceSignatures(referenceSig, liveSig) {
-  if (!referenceSig?.vector || !liveSig?.vector) {
-    return { matched: false, confidenceScore: 0, reason: 'Missing valid facial signature.' };
-  }
-  if (referenceSig.vector.length !== liveSig.vector.length) {
-    return { matched: false, confidenceScore: 0, reason: 'Signature dimension mismatch.' };
+  let sumSq = 0;
+  for (let i = 0; i < 128; i += 1) {
+    const a = Number(refDescriptor[i]);
+    const b = Number(liveDescriptor[i]);
+    if (isNaN(a) || isNaN(b)) {
+      return {
+        matched: false,
+        confidenceScore: 0,
+        distance: 1,
+        reason: 'Corrupted facial biometric descriptor.',
+      };
+    }
+    const diff = a - b;
+    sumSq += diff * diff;
   }
 
-  let dot = 0;
-  for (let i = 0; i < referenceSig.vector.length; i += 1) {
-    dot += referenceSig.vector[i] * liveSig.vector[i];
+  const distance = Math.sqrt(sumSq);
+  const matched = distance <= FACE_MATCH_DISTANCE_THRESHOLD;
+
+  let confidenceScore;
+  if (distance <= FACE_MATCH_DISTANCE_THRESHOLD) {
+    // Maps 0.00 -> 99%, 0.30 -> 82%, 0.50 -> 70%
+    confidenceScore = Math.round(99 - (distance / FACE_MATCH_DISTANCE_THRESHOLD) * 29);
+  } else {
+    // Maps 0.51 -> 63%, 0.65 -> 44%, 0.80 -> 25%, >=0.95 -> 5%
+    confidenceScore = Math.round(64 - ((distance - FACE_MATCH_DISTANCE_THRESHOLD) / 0.45) * 59);
   }
-  const cosine = Math.max(0, Math.min(1, dot));
-
-  const minLen = Math.min(referenceSig.byteLength || 1, liveSig.byteLength || 1);
-  const maxLen = Math.max(referenceSig.byteLength || 1, liveSig.byteLength || 1);
-  const sizeRatio = minLen / maxLen;
-
-  // Weighted composite similarity (cosine dominates; severe size mismatch penalizes invalid captures)
-  const rawScore = (cosine * 0.85 + sizeRatio * 0.15) * 100;
-  const confidenceScore = Math.max(0, Math.min(99, Math.round(rawScore)));
-  const matched = confidenceScore >= 65;
+  confidenceScore = Math.max(5, Math.min(99, confidenceScore));
 
   return {
     matched,
     confidenceScore,
+    distance: Number(distance.toFixed(4)),
     reason: matched
-      ? 'Captured selfie matches registered face reference.'
-      : 'Captured selfie did not meet similarity threshold against registered face reference.',
+      ? `Biometric face match confirmed (distance ${distance.toFixed(2)}, ${confidenceScore}% similarity).`
+      : `Face does not match the registered employee (distance ${distance.toFixed(2)}, ${confidenceScore}% similarity).`,
   };
+}
+
+/**
+ * Biometric signature comparator (strictly requires v2 128-D ResNet descriptors).
+ * Legacy v1 base64-histogram signatures are intentionally rejected so different faces can never falsely match.
+ */
+export function compareFaceSignatures(referenceSig, liveSig) {
+  const refDesc = Array.isArray(referenceSig)
+    ? referenceSig
+    : (referenceSig?.version === 2 && Array.isArray(referenceSig.descriptor) ? referenceSig.descriptor : null);
+  const liveDesc = Array.isArray(liveSig)
+    ? liveSig
+    : (liveSig?.version === 2 && Array.isArray(liveSig.descriptor) ? liveSig.descriptor : null);
+  return compareFaceDescriptors(refDesc, liveDesc);
 }
 
 export default function FacialVerificationModal({
@@ -136,9 +144,12 @@ export default function FacialVerificationModal({
   const [firestoreDocId, setFirestoreDocId] = useState(null);
   const [localFaceRef, setLocalFaceRef] = useState(null);
   const [retryCount, setRetryCount] = useState(0);
+  const [engineReady, setEngineReady] = useState(false);
+  const [processingHint, setProcessingHint] = useState('Analyzing facial biometrics...');
   const MAX_RETRIES = 3;
 
   const listenerRef = useRef(null);
+  const biometricEngineRef = useRef(null);
 
   const effectiveFaceRegistered = Boolean(
     localFaceRef ||
@@ -217,16 +228,19 @@ export default function FacialVerificationModal({
 
       const photoData = `data:image/jpeg;base64,${base64Content}`;
       setPhotoUri(image.uri || photoData);
+      setProcessingHint('Detecting face & extracting 128-point biometric embedding...');
       setStage('processing');
 
-      const liveSig = computeFaceSignature(base64Content);
-      if (!liveSig) {
+      if (!biometricEngineRef.current) {
         setStage('result');
-        setResult('Failed');
+        setResult('Error');
         setConfidenceScore(0);
-        setStatusMessage('Captured photo was unclear or invalid. Please retake in good lighting.');
+        setStatusMessage('Facial recognition engine is initializing. Please retry in a moment.');
         return;
       }
+
+      // Extract real 128-D ResNet-34 face embedding from the captured selfie
+      const liveBio = await biometricEngineRef.current.extractDescriptor(photoData);
 
       const emp = employee || {};
       const companyId = emp.companyId || assignment?.companyId || 'company_default';
@@ -238,6 +252,14 @@ export default function FacialVerificationModal({
 
       // ── MODE 1: FIRST-TIME FACE REGISTRATION (Requirement 8) ──────────────
       if (activeMode === 'register') {
+        if (!liveBio?.faceDetected || !Array.isArray(liveBio?.descriptor) || liveBio.descriptor.length !== 128) {
+          setStage('result');
+          setResult('Failed');
+          setConfidenceScore(0);
+          setStatusMessage('No clear human face detected. Please face the camera directly in good lighting and retake your registration photo.');
+          return;
+        }
+
         if (!emp.id) {
           setStage('result');
           setResult('Error');
@@ -245,11 +267,18 @@ export default function FacialVerificationModal({
           return;
         }
 
+        const liveSigV2 = {
+          version: 2,
+          model: 'face-api-resnet34-128d',
+          descriptor: liveBio.descriptor,
+          detectionScore: liveBio.detectionScore || 0,
+        };
+
         const regTimestamp = new Date().toISOString();
         const faceUpdatePayload = {
           faceRegistered: true,
           faceReferencePhoto: photoData,
-          faceReferenceSignature: liveSig,
+          faceReferenceSignature: liveSigV2,
           faceRegisteredAt: regTimestamp,
           faceUpdatedAt: serverTimestamp(),
           ...(activeAuthUid && !((syncedAuthUser?.email || '').toLowerCase().includes('admin@')) ? { uid: activeAuthUid } : {}),
@@ -287,7 +316,8 @@ export default function FacialVerificationModal({
           confidenceScore: 100,
           status: 'Registered',
           verificationStatus: 'Registered',
-          comparisonReason: 'Initial face reference registered for biometric identity verification.',
+          comparisonReason: `Biometric 128-D face reference enrolled (detection confidence ${Math.round((liveBio.detectionScore || 0.9) * 100)}%).`,
+          biometricModel: 'face-api-resnet34-128d',
           faceRegistered: true,
           triggerType: 'face_registration',
           submittedAt: regTimestamp,
@@ -306,20 +336,20 @@ export default function FacialVerificationModal({
           action: 'Registered Face Reference',
           type: 'Face Registration',
           status: 'Normal',
-          details: 'Employee registered facial reference photo for identity verification.',
+          details: 'Employee registered 128-D biometric facial reference photo for identity verification.',
           timestamp: serverTimestamp(),
         }).catch(() => {});
 
         const registeredInfo = {
           faceRegistered: true,
           faceReferencePhoto: photoData,
-          faceReferenceSignature: liveSig,
+          faceReferenceSignature: liveSigV2,
           faceRegisteredAt: regTimestamp,
         };
         setLocalFaceRef(registeredInfo);
         setResult('Registered');
         setConfidenceScore(100);
-        setStatusMessage('Your face reference has been securely registered. You can now respond to facial verification requests.');
+        setStatusMessage('Your biometric face reference has been securely registered. You can now respond to facial verification requests.');
         setStage('result');
 
         if (onFaceRegistered) {
@@ -328,16 +358,49 @@ export default function FacialVerificationModal({
         return;
       }
 
-      // ── MODE 2: IDENTITY VERIFICATION (Requirements 7 & 8) ───────────────
-      const refSig =
-        localFaceRef?.faceReferenceSignature ||
-        emp.faceReferenceSignature ||
-        computeFaceSignature(localFaceRef?.faceReferencePhoto || emp.faceReferencePhoto);
+      // ── MODE 2: IDENTITY VERIFICATION (Real 128-D ResNet Biometric Match) ──
+      const refPhoto = localFaceRef?.faceReferencePhoto || emp.faceReferencePhoto || null;
+      const existingSig = localFaceRef?.faceReferenceSignature || emp.faceReferenceSignature || null;
+      let refDescriptor =
+        existingSig?.version === 2 && Array.isArray(existingSig?.descriptor) && existingSig.descriptor.length === 128
+          ? existingSig.descriptor
+          : null;
 
-      if (!refSig) {
+      // Upgrade legacy v1 / photo-only enrolled employees on the fly by extracting their 128-D reference descriptor
+      if (!refDescriptor && refPhoto) {
+        setProcessingHint('Comparing live face against registered reference photo...');
+        const refBio = await biometricEngineRef.current.extractDescriptor(refPhoto);
+        if (refBio?.faceDetected && Array.isArray(refBio.descriptor) && refBio.descriptor.length === 128) {
+          refDescriptor = refBio.descriptor;
+          const upgradedSig = {
+            version: 2,
+            model: 'face-api-resnet34-128d',
+            descriptor: refDescriptor,
+            detectionScore: refBio.detectionScore || 0,
+          };
+          setLocalFaceRef({
+            faceRegistered: true,
+            faceReferencePhoto: refPhoto,
+            faceReferenceSignature: upgradedSig,
+          });
+          if (emp.id) {
+            updateDoc(doc(db, 'employees', emp.id), { faceReferenceSignature: upgradedSig }).catch(() => {});
+          }
+        }
+      }
+
+      if (!refDescriptor && !refPhoto) {
         // Strict hard gate: NEVER auto-succeed without a registered face
         setStage('no_registration');
         setStatusMessage(FACE_REG_REQUIRED_MSG);
+        return;
+      }
+
+      if (!refDescriptor) {
+        setStage('result');
+        setResult('Failed');
+        setConfidenceScore(0);
+        setStatusMessage('Could not detect a clear face in your stored reference photo. Please re-register your face in Profile.');
         return;
       }
 
@@ -357,8 +420,16 @@ export default function FacialVerificationModal({
         }
       } catch (_) {}
 
-      // Deterministic comparison against registered face reference
-      const comparison = compareFaceSignatures(refSig, liveSig);
+      // Real 128-D neural network comparison (fails immediately if no face detected in live selfie!)
+      const comparison = (!liveBio?.faceDetected || !Array.isArray(liveBio?.descriptor) || liveBio.descriptor.length !== 128)
+        ? {
+            matched: false,
+            confidenceScore: 0,
+            distance: 1,
+            reason: 'No clear human face detected in captured selfie. Please face the camera directly in good lighting.',
+          }
+        : compareFaceDescriptors(refDescriptor, liveBio.descriptor);
+
       const isVerified = comparison.matched;
       const finalStatus = isVerified ? 'Verified' : 'Failed';
       const nowIso = new Date().toISOString();
@@ -387,6 +458,9 @@ export default function FacialVerificationModal({
         capturedImageUrl: photoData,
         verificationResult: finalStatus,
         confidenceScore: comparison.confidenceScore,
+        biometricDistance: comparison.distance,
+        biometricModel: 'face-api-resnet34-128d',
+        faceDetected: Boolean(liveBio?.faceDetected),
         status: finalStatus,
         verificationStatus: finalStatus,
         comparisonReason: comparison.reason,
@@ -622,6 +696,12 @@ export default function FacialVerificationModal({
   return (
     <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
       <View style={styles.overlay}>
+        {visible && (
+          <FaceBiometricEngine
+            ref={biometricEngineRef}
+            onReadyChange={({ ready }) => setEngineReady(Boolean(ready))}
+          />
+        )}
         <View style={styles.modalCard}>
 
           {/* Header */}
@@ -752,8 +832,12 @@ export default function FacialVerificationModal({
               </View>
 
               <View style={styles.guidanceBox}>
-                <Ionicons name="sunny-outline" size={16} color="#D97706" />
-                <Text style={styles.guidanceText}>Ensure good lighting. Remove glasses or hats if possible.</Text>
+                <Ionicons name={engineReady ? 'shield-checkmark-outline' : 'sparkles-outline'} size={16} color={engineReady ? '#059669' : '#4F46E5'} />
+                <Text style={styles.guidanceText}>
+                  {engineReady
+                    ? '128-D Face Recognition AI Ready • Ensure clear front lighting.'
+                    : 'Initializing Face Recognition AI model… Ensure clear front lighting.'}
+                </Text>
               </View>
 
               {retryCount > 0 && activeMode === 'verify' && (
@@ -781,9 +865,9 @@ export default function FacialVerificationModal({
                   {activeMode === 'register' ? 'Saving Face Reference…' : 'Comparing Against Registered Face…'}
                 </Text>
                 <Text style={styles.processingBody}>
-                  {activeMode === 'register'
-                    ? 'Securely storing your reference profile in Firestore'
-                    : 'Validating facial signature and syncing result to Admin Portal'}
+                  {processingHint || (activeMode === 'register'
+                    ? 'Extracting 128-point biometric profile and saving securely'
+                    : 'Running neural face comparison and syncing result to Admin Portal')}
                 </Text>
               </View>
             </View>

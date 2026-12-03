@@ -38,6 +38,7 @@ import AttendanceScreen from './src/screens/AttendanceScreen';
 import AnomalyAlertsScreen from './src/screens/AnomalyAlertsScreen';
 
 import FloatingChatButton from './src/components/FloatingChatButton';
+import LocationRequiredModal from './src/components/LocationRequiredModal';
 
 const Stack = createNativeStackNavigator();
 const Tab = createBottomTabNavigator();
@@ -264,6 +265,7 @@ export default function App() {
         </Stack.Navigator>
       </NavigationContainer>
       {user && <FloatingChatButton user={user} />}
+      {user && <LocationRequiredModal user={user} />}
     </View>
   );
 }

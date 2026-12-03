@@ -26,6 +26,7 @@ import {
   updateDoc,
   getDocs,
   ensureAuthenticatedSession,
+  syncEmployeeUserProfile,
   subscribeToLogout,
 } from '../firebase';
 import { evaluateGeofence, parseRadius } from '../utils/geo';
@@ -35,6 +36,7 @@ import travelMonitorService from './travelMonitorService';
 
 const ASG_LOG_SESSION_KEY = '@geostride_active_location_log_session';
 const PERIODIC_TIMER_MS = 60 * 1000;
+const LOCATION_HEALTH_POLL_MS = 5 * 1000;
 const ALERT_COOLDOWN_MS = 60 * 1000;
 
 export const LOCATION_UNAVAILABLE_MESSAGE =
@@ -43,6 +45,7 @@ export const LOCATION_UNAVAILABLE_MESSAGE =
 class LocationLogService {
   constructor() {
     this.intervalId = null;
+    this.locationHealthIntervalId = null;
     this.locationWatcher = null;
     this.activeSession = null;
     this.isRecording = false;
@@ -124,6 +127,111 @@ class LocationLogService {
   }
 
   /**
+   * Unified handler when phone GPS / Location Services are turned OFF or permission revoked.
+   * Works both during active shift monitoring AND while employee is logged into the app,
+   * guaranteeing exactly ONE factual LOCATION_TRACKING_DISABLED anomaly per outage episode.
+   */
+  async reportLocationUnavailable({ employee = null, assignment = null, attendanceId = null, reason = 'Location services unavailable' } = {}) {
+    const session = this.activeSession;
+    const resolvedEmployee = session?.employee || employee || null;
+    const resolvedAssignment = session?.assignment || assignment || null;
+    const resolvedAttendanceId = session?.attendanceId || attendanceId || null;
+    const companyId = resolvedEmployee?.companyId || resolvedAssignment?.companyId || 'company_default';
+
+    this.emitStatus({
+      monitoringActive: Boolean(this.isRecording && session),
+      locationUnavailable: true,
+      reason,
+      message: LOCATION_UNAVAILABLE_MESSAGE,
+    });
+
+    if (this.locationDisabledLoggedForEpisode) {
+      return { logged: false, alreadyLogged: true };
+    }
+
+    if (!resolvedEmployee) {
+      return { logged: false, alreadyLogged: false };
+    }
+
+    this.locationDisabledLoggedForEpisode = true;
+
+    const lastLoc = this.lastKnownCoords || {
+      latitude: resolvedEmployee?.lat ?? resolvedEmployee?.latitude ?? null,
+      longitude: resolvedEmployee?.lng ?? resolvedEmployee?.longitude ?? null,
+    };
+    const lastLocText =
+      lastLoc?.latitude != null && lastLoc?.longitude != null
+        ? `${Number(lastLoc.latitude).toFixed(5)}, ${Number(lastLoc.longitude).toFixed(5)}`
+        : 'No prior GPS fix recorded';
+
+    try {
+      await syncEmployeeUserProfile({ ...resolvedEmployee, companyId }).catch(() => {});
+      await writeSecurityEvent({
+        eventType: 'LOCATION_TRACKING_DISABLED',
+        employee: { ...resolvedEmployee, companyId },
+        assignment: { ...(resolvedAssignment || {}), companyId },
+        coords: {
+          latitude: lastLoc?.latitude ?? null,
+          longitude: lastLoc?.longitude ?? null,
+          accuracy: lastLoc?.accuracy ?? null,
+        },
+        relatedAttendanceId: resolvedAttendanceId,
+        customDescription: `${reason}. Last known location: ${lastLocText}.`,
+        extra: {
+          reason,
+          lastKnownLocation: lastLocText,
+          eventStatus: 'Active',
+        },
+      });
+    } catch (err) {
+      console.warn('[locationLogService] Failed to log LOCATION_TRACKING_DISABLED:', err?.message);
+    }
+
+    if (resolvedEmployee?.id && !String(resolvedEmployee.id).startsWith('emp_current')) {
+      updateDoc(doc(db, 'employees', resolvedEmployee.id), {
+        locationTrackingStatus: 'Location Tracking Disabled',
+        locationTrackingReason: reason,
+        locationUnavailableSince: new Date().toISOString(),
+        lastActive: Date.now(),
+      }).catch(() => {});
+    }
+
+    return { logged: true, alreadyLogged: false };
+  }
+
+  /**
+   * Unified handler when employee re-enables phone Location Services / permission.
+   */
+  async reportLocationRestored({ employee = null } = {}) {
+    const session = this.activeSession;
+    const resolvedEmployee = session?.employee || employee || null;
+
+    if (this.locationDisabledLoggedForEpisode || this.monitoringStatus.locationUnavailable) {
+      this.locationDisabledLoggedForEpisode = false;
+      this.emitStatus({
+        monitoringActive: Boolean(this.isRecording && session),
+        locationUnavailable: false,
+        reason: null,
+        message: null,
+      });
+
+      if (resolvedEmployee?.id && !String(resolvedEmployee.id).startsWith('emp_current')) {
+        updateDoc(doc(db, 'employees', resolvedEmployee.id), {
+          locationTrackingStatus: 'Active',
+          locationTrackingReason: null,
+          locationUnavailableSince: null,
+          lastActive: Date.now(),
+        }).catch(() => {});
+      }
+
+      // Restart GPS watcher automatically if an active shift session is running
+      if (!this.locationWatcher && this.isRecording && this.activeSession) {
+        this.startGpsWatcher().catch(() => {});
+      }
+    }
+  }
+
+  /**
    * Detect GPS disabled / location permission revoked during active monitoring (Req 11).
    * Never monitors or logs outside active monitoring period.
    */
@@ -152,92 +260,23 @@ class LocationLogService {
     const session = this.activeSession;
     if (!this.isRecording || !session) return { available: false };
     const { employee, assignment, attendanceId } = session;
-    const companyId = employee?.companyId || assignment?.companyId || 'company_default';
 
     if (unavailable) {
       const reason = !servicesEnabled
-        ? 'Location services unavailable'
-        : 'Location permission disabled';
+        ? 'Location services turned off during active monitoring'
+        : 'Location permission disabled during active monitoring';
 
-      this.emitStatus({
-        monitoringActive: true,
-        locationUnavailable: true,
+      await this.reportLocationUnavailable({
+        employee,
+        assignment,
+        attendanceId,
         reason,
-        message: LOCATION_UNAVAILABLE_MESSAGE,
       });
-
-      // Log ONE factual event per outage episode (no fraud accusation)
-      if (!this.locationDisabledLoggedForEpisode) {
-        this.locationDisabledLoggedForEpisode = true;
-        const lastLoc = this.lastKnownCoords || {
-          latitude: employee?.lat ?? employee?.latitude ?? null,
-          longitude: employee?.lng ?? employee?.longitude ?? null,
-        };
-        const lastLocText =
-          lastLoc?.latitude != null && lastLoc?.longitude != null
-            ? `${Number(lastLoc.latitude).toFixed(5)}, ${Number(lastLoc.longitude).toFixed(5)}`
-            : 'No prior GPS fix recorded';
-
-        try {
-          await writeSecurityEvent({
-            eventType: 'LOCATION_TRACKING_DISABLED',
-            employee: { ...employee, companyId },
-            assignment: { ...(assignment || {}), companyId },
-            coords: {
-              latitude: lastLoc?.latitude ?? null,
-              longitude: lastLoc?.longitude ?? null,
-              accuracy: lastLoc?.accuracy ?? null,
-            },
-            relatedAttendanceId: attendanceId || null,
-            customDescription: `${reason} during active monitoring period. Last known location: ${lastLocText}.`,
-            extra: {
-              reason,
-              lastKnownLocation: lastLocText,
-              eventStatus: 'Active',
-            },
-          });
-        } catch (err) {
-          console.warn('[locationLogService] Failed to log LOCATION_TRACKING_DISABLED:', err?.message);
-        }
-
-        if (employee?.id) {
-          updateDoc(doc(db, 'employees', employee.id), {
-            locationTrackingStatus: 'Location Tracking Disabled',
-            locationTrackingReason: reason,
-            locationUnavailableSince: new Date().toISOString(),
-            lastActive: Date.now(),
-          }).catch(() => {});
-        }
-      }
 
       return { available: false, reason };
     }
 
-    // Location services & permission are available
-    if (this.locationDisabledLoggedForEpisode || this.monitoringStatus.locationUnavailable) {
-      this.locationDisabledLoggedForEpisode = false;
-      this.emitStatus({
-        monitoringActive: true,
-        locationUnavailable: false,
-        reason: null,
-        message: null,
-      });
-
-      if (employee?.id) {
-        updateDoc(doc(db, 'employees', employee.id), {
-          locationTrackingStatus: 'Active',
-          locationTrackingReason: null,
-          locationUnavailableSince: null,
-          lastActive: Date.now(),
-        }).catch(() => {});
-      }
-
-      // Restart watcher if it wasn't running during outage
-      if (!this.locationWatcher && this.isRecording && this.activeSession) {
-        this.startGpsWatcher().catch(() => {});
-      }
-    }
-
+    await this.reportLocationRestored({ employee });
     return { available: true };
   }
 
@@ -736,6 +775,10 @@ class LocationLogService {
           } catch (watchErr) {
             console.warn('[locationLogService] watchPosition callback notice:', watchErr?.message);
           }
+        },
+        (watchErrorReason) => {
+          console.warn('[locationLogService] watchPosition provider error:', watchErrorReason);
+          this.checkLocationAvailability().catch(() => {});
         }
       );
     } catch (err) {
@@ -811,6 +854,15 @@ class LocationLogService {
     await this.checkLocationAvailability();
     await this.startGpsWatcher();
 
+    // Fast lightweight GPS-enabled health poll (5s) so turning off Location is caught immediately
+    if (this.locationHealthIntervalId) {
+      clearInterval(this.locationHealthIntervalId);
+    }
+    this.locationHealthIntervalId = setInterval(() => {
+      if (!this.isRecording || !this.activeSession) return;
+      this.checkLocationAvailability().catch(() => {});
+    }, LOCATION_HEALTH_POLL_MS);
+
     this.intervalId = setInterval(async () => {
       try {
         if (!this.isRecording || !this.activeSession) return;
@@ -843,6 +895,11 @@ class LocationLogService {
     if (this.intervalId) {
       clearInterval(this.intervalId);
       this.intervalId = null;
+    }
+
+    if (this.locationHealthIntervalId) {
+      clearInterval(this.locationHealthIntervalId);
+      this.locationHealthIntervalId = null;
     }
 
     if (this.locationWatcher) {

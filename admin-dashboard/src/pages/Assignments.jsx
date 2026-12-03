@@ -117,10 +117,10 @@ export function parseTimeToHoursMinutes(timeStr) {
   const str = timeStr.trim();
   if (!str) return null;
 
-  const ampmMatch = str.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?\s*([AP]M)$/i);
+  const ampmMatch = str.match(/^(\d{1,2})(?::(\d{2}))?(?::(\d{2}))?\s*([AP]M)$/i);
   if (ampmMatch) {
     let h = parseInt(ampmMatch[1], 10);
-    const m = parseInt(ampmMatch[2], 10);
+    const m = ampmMatch[2] ? parseInt(ampmMatch[2], 10) : 0;
     const s = ampmMatch[3] ? parseInt(ampmMatch[3], 10) : 0;
     const ampm = ampmMatch[4].toUpperCase();
     if (ampm === 'PM' && h < 12) h += 12;
@@ -161,6 +161,26 @@ export function getAssignmentShiftTimes(asg) {
     start: startParsed,
     end: endParsed,
   };
+}
+
+export function classifyShiftPeriod(asg) {
+  if (!asg) return 'Flexible';
+  const labelText = `${asg.shiftType || ''} ${asg.shift || ''} ${asg.shiftTime || ''}`.toLowerCase();
+  if (labelText.includes('night') || labelText.includes('graveyard')) return 'Night';
+  if (labelText.includes('day') || labelText.includes('morning')) return 'Day';
+
+  const { start, end } = getAssignmentShiftTimes(asg);
+  const refTime = start || end;
+  if (refTime && Number.isFinite(refTime.hours)) {
+    const startHour = refTime.hours;
+    // Day Shift: 06:00 AM (6) through 05:59 PM (17)
+    // Night Shift: 06:00 PM (18) through 05:59 AM (5)
+    if (startHour >= 18 || startHour < 6) {
+      return 'Night';
+    }
+    return 'Day';
+  }
+  return 'Flexible';
 }
 
 export function getAssignmentScheduledDate(asg) {
@@ -919,16 +939,31 @@ export default function Assignments() {
     { name: 'Low', count: lowPriorityCount, fill: '#10B981' },
   ];
 
-  // Chart 3: Shift Type Breakdown Donut Data
-  const dayShiftCount   = data.filter(d => (d.shift || '').toLowerCase().includes('day') || (d.shiftStart && parseInt(d.shiftStart) < 18 && parseInt(d.shiftStart) >= 6)).length;
-  const nightShiftCount = data.filter(d => (d.shift || '').toLowerCase().includes('night') || (d.shiftStart && (parseInt(d.shiftStart) >= 18 || parseInt(d.shiftStart) < 6))).length;
-  const customShiftCount= Math.max(0, totalAssignments - (dayShiftCount + nightShiftCount));
+  // Chart 3: Shift Type Breakdown Donut Data (handles 12h AM/PM & 24h shift times accurately)
+  const shiftCountDenom  = data.length || 1;
+  const dayShiftCount    = data.filter(d => classifyShiftPeriod(d) === 'Day').length;
+  const nightShiftCount  = data.filter(d => classifyShiftPeriod(d) === 'Night').length;
+  const customShiftCount = Math.max(0, data.length - (dayShiftCount + nightShiftCount));
 
-  const shiftChartData = [
-    { name: 'Day Shift', value: dayShiftCount, color: '#F59E0B', pct: ((dayShiftCount / totalAssignments) * 100).toFixed(0) },
-    { name: 'Night Shift', value: nightShiftCount, color: '#6366F1', pct: ((nightShiftCount / totalAssignments) * 100).toFixed(0) },
-    ...(customShiftCount > 0 ? [{ name: 'Flexible', value: customShiftCount, color: '#10B981', pct: ((customShiftCount / totalAssignments) * 100).toFixed(0) }] : [])
-  ];
+  const dayShiftPct    = data.length > 0 ? Math.round((dayShiftCount / shiftCountDenom) * 100) : 0;
+  const nightShiftPct  = data.length > 0 ? Math.round((nightShiftCount / shiftCountDenom) * 100) : 0;
+  const customShiftPct = data.length > 0 ? Math.round((customShiftCount / shiftCountDenom) * 100) : 0;
+
+  const shiftChartData = data.length === 0
+    ? [{ name: 'No Shifts', value: 1, color: '#E2E8F0', pct: '0' }]
+    : [
+        ...(dayShiftCount > 0 ? [{ name: 'Day Shift', value: dayShiftCount, color: '#F59E0B', pct: String(dayShiftPct) }] : []),
+        ...(nightShiftCount > 0 ? [{ name: 'Night Shift', value: nightShiftCount, color: '#6366F1', pct: String(nightShiftPct) }] : []),
+        ...(customShiftCount > 0 ? [{ name: 'Flexible', value: customShiftCount, color: '#10B981', pct: String(customShiftPct) }] : [])
+      ];
+
+  const dominantShift = data.length === 0
+    ? { pct: 0, label: 'No Shifts', color: '#94A3B8' }
+    : nightShiftCount > dayShiftCount
+      ? { pct: nightShiftPct, label: 'Night Shift', color: '#6366F1' }
+      : dayShiftCount > 0
+        ? { pct: dayShiftPct, label: 'Day Shift', color: '#F59E0B' }
+        : { pct: customShiftPct, label: 'Flexible', color: '#10B981' };
 
   const filtered = data.filter(d =>
     (d.empName || '').toLowerCase().includes(search.toLowerCase()) ||
@@ -1773,7 +1808,7 @@ export default function Assignments() {
                       cy="50%"
                       innerRadius={36}
                       outerRadius={54}
-                      paddingAngle={4}
+                      paddingAngle={shiftChartData.length > 1 ? 4 : 0}
                       dataKey="value"
                       stroke="none"
                     >
@@ -1793,10 +1828,10 @@ export default function Assignments() {
                   textAlign: 'center',
                   pointerEvents: 'none'
                 }}>
-                  <div style={{ fontSize: 15, fontWeight: 800, color: '#F59E0B', lineHeight: 1 }}>
-                    {((dayShiftCount / totalAssignments) * 100).toFixed(0)}%
+                  <div style={{ fontSize: 15, fontWeight: 800, color: dominantShift.color, lineHeight: 1 }}>
+                    {dominantShift.pct}%
                   </div>
-                  <div style={{ fontSize: 8, fontWeight: 700, color: '#64748B', textTransform: 'uppercase', marginTop: 2 }}>Day Shift</div>
+                  <div style={{ fontSize: 8, fontWeight: 700, color: '#64748B', textTransform: 'uppercase', marginTop: 2 }}>{dominantShift.label}</div>
                 </div>
               </div>
 
@@ -1806,7 +1841,7 @@ export default function Assignments() {
                     <Sun size={12} color="#F59E0B" /> Day Shift
                   </div>
                   <div style={{ fontSize: 13, fontWeight: 800, color: '#0F172A', marginTop: 2 }}>
-                    {dayShiftCount} <span style={{ fontSize: 10, fontWeight: 600, color: '#F59E0B' }}>({((dayShiftCount / totalAssignments) * 100).toFixed(0)}%)</span>
+                    {dayShiftCount} <span style={{ fontSize: 10, fontWeight: 600, color: '#F59E0B' }}>({dayShiftPct}%)</span>
                   </div>
                 </div>
 
@@ -1815,7 +1850,7 @@ export default function Assignments() {
                     <Moon size={12} color="#6366F1" /> Night Shift
                   </div>
                   <div style={{ fontSize: 13, fontWeight: 800, color: '#0F172A', marginTop: 2 }}>
-                    {nightShiftCount} <span style={{ fontSize: 10, fontWeight: 600, color: '#6366F1' }}>({((nightShiftCount / totalAssignments) * 100).toFixed(0)}%)</span>
+                    {nightShiftCount} <span style={{ fontSize: 10, fontWeight: 600, color: '#6366F1' }}>({nightShiftPct}%)</span>
                   </div>
                 </div>
               </div>

@@ -1,9 +1,11 @@
 import React from 'react';
 import { Modal, View, Text, TouchableOpacity, StyleSheet } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { promptEnableDeviceLocation } from './LocationRequiredModal';
 
 // Map each failed-check id to a professional title, icon, and remediation hint.
 const META = {
+  location_disabled: { icon: 'location-outline', title: 'Turn On Device Location', hint: 'Enable GPS / Location Services on your phone, then try again.' },
   permission: { icon: 'location-outline', title: 'Location Permission Needed', hint: 'Enable location access in Settings, then try again.' },
   root:       { icon: 'shield-outline',   title: 'Device Integrity Failed',     hint: 'Attendance is blocked on rooted or jailbroken devices for security reasons.' },
   vpn:        { icon: 'globe-outline',     title: 'VPN Detected',                hint: 'Disable any VPN or proxy and reconnect to your normal network.' },
@@ -30,6 +32,19 @@ export default function SecurityWarningModal({ visible, failedCheck, reason, onC
             <Text style={styles.hint}>{meta.hint}</Text>
           </View>
           <Text style={styles.note}>This event has been recorded in your security log.</Text>
+          {(failedCheck === 'location_disabled' || failedCheck === 'permission') && (
+            <TouchableOpacity
+              style={[styles.button, { backgroundColor: '#DC2626', marginBottom: 10 }]}
+              onPress={async () => {
+                await promptEnableDeviceLocation(failedCheck === 'permission' ? 'permission_denied' : 'services_off');
+                onClose?.();
+              }}
+            >
+              <Text style={styles.buttonText}>
+                {failedCheck === 'permission' ? 'Allow Location Access' : 'Turn On Location'}
+              </Text>
+            </TouchableOpacity>
+          )}
           <TouchableOpacity style={styles.button} onPress={onClose}>
             <Text style={styles.buttonText}>I Understand</Text>
           </TouchableOpacity>

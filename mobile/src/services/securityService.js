@@ -80,10 +80,37 @@ export async function runPreAttendanceChecks({ employee, site, allSites = [], ac
   // Permission first.
   const { status } = await Location.requestForegroundPermissionsAsync();
   if (status !== 'granted') {
+    writeSecurityEvent({
+      eventType: 'LOCATION_TRACKING_DISABLED',
+      employee: { ...employee, companyId: employee?.companyId || 'company_default' },
+      assignment: { id: null, siteId: site?.id || null, siteName: site?.name || null, companyId: employee?.companyId || 'company_default' },
+      coords: { latitude: null, longitude: null, accuracy: null },
+      customDescription: 'Location permission denied when attempting attendance action.',
+      extra: { reason: 'Location permission disabled' },
+    }).catch(() => {});
     return {
       passed: false,
       failedCheck: 'permission',
       reason: 'Location permission is required to record attendance.',
+      report: null,
+    };
+  }
+
+  // Device GPS / Location Services toggle check (prevents getCurrentPositionAsync crash)
+  const servicesEnabled = await Location.hasServicesEnabledAsync().catch(() => false);
+  if (!servicesEnabled) {
+    writeSecurityEvent({
+      eventType: 'LOCATION_TRACKING_DISABLED',
+      employee: { ...employee, companyId: employee?.companyId || 'company_default' },
+      assignment: { id: null, siteId: site?.id || null, siteName: site?.name || null, companyId: employee?.companyId || 'company_default' },
+      coords: { latitude: null, longitude: null, accuracy: null },
+      customDescription: 'Device Location / GPS services are turned off when attempting attendance action.',
+      extra: { reason: 'Location services turned off on employee device' },
+    }).catch(() => {});
+    return {
+      passed: false,
+      failedCheck: 'location_disabled',
+      reason: 'Your phone Location / GPS is turned off. Please turn on Location Services to continue.',
       report: null,
     };
   }

@@ -83,6 +83,216 @@ function formatMinutesToHoursMins(val) {
   return h > 0 ? `${h}h ${m}m` : `${m}m`;
 }
 
+function getAttendanceTimestampMs(ts) {
+  if (!ts) return 0;
+  if (ts instanceof Date) return isNaN(ts.getTime()) ? 0 : ts.getTime();
+  if (typeof ts?.toDate === 'function') {
+    try { const d = ts.toDate(); return isNaN(d.getTime()) ? 0 : d.getTime(); } catch (_) {}
+  }
+  if (typeof ts === 'number') return Number.isFinite(ts) ? ts : 0;
+  if (typeof ts?.seconds === 'number') return ts.seconds * 1000;
+  if (typeof ts?._seconds === 'number') return ts._seconds * 1000;
+  if (typeof ts === 'string') {
+    const parsed = new Date(ts);
+    return isNaN(parsed.getTime()) ? 0 : parsed.getTime();
+  }
+  return 0;
+}
+
+function scoreAttendanceRecord(rec) {
+  if (!rec) return 0;
+  let score = 0;
+  const raw = rec._raw || rec;
+  const hasOut = Boolean(
+    (rec.check_out && rec.check_out !== '—') ||
+    raw.timeOut || raw.checkOut || raw.check_out || raw.actualCheckOut
+  );
+  const hasIn = Boolean(
+    (rec.check_in && rec.check_in !== '—' && !String(rec.check_in).startsWith('Missed')) ||
+    raw.timeIn || raw.checkIn || raw.check_in
+  );
+  const st = String(rec.status || raw.status || '').toLowerCase();
+  if (hasOut) score += 100;
+  if (st === 'completed' || st === 'late checkout') score += 35;
+  if (hasIn) score += 20;
+  if (rec.active_location || raw.actualLocation || raw.locationAddress) score += 12;
+  if (rec.scheduledEnd || raw.scheduledEnd) score += 8;
+  if (rec._source === 'Attendance') score += 10;
+  if (rec.isSyntheticEmployeeRow || String(rec.id || '').startsWith('emp_auto_att_')) score -= 50;
+  return score;
+}
+
+function getAttendanceSemanticKey(rec) {
+  const raw = rec._raw || rec;
+  const empKey = (
+    raw.employeeId || raw.employee_id || raw.empId ||
+    raw.employeeEmail || raw.email ||
+    rec.employee_name || raw.employeeName || raw.employee_name || raw.name || ''
+  ).toString().trim().toLowerCase();
+  if (!empKey || empKey === '—') return null;
+
+  const isMissed = String(rec.status || raw.status || '').toLowerCase() === 'missed shift' || Boolean(raw.isMissedShift);
+  if (isMissed && (rec.assignmentId || raw.assignmentId)) {
+    return `missed_${rec.assignmentId || raw.assignmentId}`;
+  }
+
+  const dateKey = (rec.check_in_date || '').toString().trim().toLowerCase();
+  const timeKey = (rec.check_in_time || '').toString().trim().toLowerCase();
+  if (dateKey && timeKey && timeKey !== '—') {
+    return `emp_${empKey}_${dateKey}_${timeKey}`;
+  }
+  const inMs = getAttendanceTimestampMs(raw.timeIn || raw.checkIn || raw.check_in || raw.date || raw.createdAt);
+  if (inMs > 0) {
+    // Bucket to the same minute so dual-writes across Attendance & attendance always collapse
+    const minuteBucket = Math.floor(inMs / 60000);
+    return `emp_${empKey}_min_${minuteBucket}`;
+  }
+  return null;
+}
+
+export function deduplicateAttendanceRecords(records = []) {
+  if (!Array.isArray(records) || records.length === 0) return [];
+
+  const mergeTwo = (existing, incoming) => {
+    const existingScore = scoreAttendanceRecord(existing);
+    const incomingScore = scoreAttendanceRecord(incoming);
+    const existingTs = getAttendanceTimestampMs(
+      (existing._raw || existing).updatedAt || (existing._raw || existing).timeOut || (existing._raw || existing).timeIn || (existing._raw || existing).createdAt
+    );
+    const incomingTs = getAttendanceTimestampMs(
+      (incoming._raw || incoming).updatedAt || (incoming._raw || incoming).timeOut || (incoming._raw || incoming).timeIn || (incoming._raw || incoming).createdAt
+    );
+
+    const winner = (incomingScore > existingScore || (incomingScore === existingScore && incomingTs > existingTs))
+      ? incoming
+      : existing;
+    const loser = winner === incoming ? existing : incoming;
+
+    const refs = new Map();
+    [...(existing._docRefs || []), ...(incoming._docRefs || [])].forEach(r => {
+      if (r?.collection && r?.docId) refs.set(`${r.collection}:${r.docId}`, r);
+    });
+    if (existing._source && (existing._firestoreDocId || existing.id)) {
+      const docId = existing._firestoreDocId || existing.id;
+      refs.set(`${existing._source}:${docId}`, { collection: existing._source, docId });
+    }
+    if (incoming._source && (incoming._firestoreDocId || incoming.id)) {
+      const docId = incoming._firestoreDocId || incoming.id;
+      refs.set(`${incoming._source}:${docId}`, { collection: incoming._source, docId });
+    }
+
+    return {
+      ...loser,
+      ...winner,
+      assignmentId: winner.assignmentId || loser.assignmentId || null,
+      scheduledEnd: winner.scheduledEnd || loser.scheduledEnd || null,
+      active_location: winner.active_location || loser.active_location || null,
+      _docRefs: Array.from(refs.values()),
+    };
+  };
+
+  // Pass 1: Collapse records sharing the same canonical attendance ID across Attendance / attendance
+  const byId = new Map();
+  records.forEach(rec => {
+    if (!rec) return;
+    const raw = rec._raw || rec;
+    const canonicalId = String(raw.attendanceId || rec.id || rec._firestoreDocId || '').trim();
+    if (!canonicalId) return;
+    const normalized = { ...rec, id: canonicalId };
+    if (byId.has(canonicalId)) {
+      byId.set(canonicalId, mergeTwo(byId.get(canonicalId), normalized));
+    } else {
+      byId.set(canonicalId, normalized);
+    }
+  });
+
+  // Pass 2: Collapse legacy dual-written docs that got different random Firestore IDs
+  const bySemantic = new Map();
+  const result = [];
+  for (const rec of byId.values()) {
+    const semKey = getAttendanceSemanticKey(rec);
+    if (semKey) {
+      if (bySemantic.has(semKey)) {
+        const idx = bySemantic.get(semKey);
+        result[idx] = mergeTwo(result[idx], rec);
+      } else {
+        bySemantic.set(semKey, result.length);
+        result.push(rec);
+      }
+    } else {
+      result.push(rec);
+    }
+  }
+
+  // Sort newest check-in / created first
+  result.sort((a, b) => {
+    const ra = a._raw || a;
+    const rb = b._raw || b;
+    const ta = getAttendanceTimestampMs(ra.timeIn || ra.checkIn || ra.check_in || ra.date || ra.createdAt);
+    const tb = getAttendanceTimestampMs(rb.timeIn || rb.checkIn || rb.check_in || rb.date || rb.createdAt);
+    return tb - ta;
+  });
+
+  return result;
+}
+
+export function shouldAddSyntheticEmployeeAttendance(emp, existingRecords = [], now = new Date()) {
+  if (!emp) return false;
+  const empStatus = String(emp.status || '').trim().toLowerCase();
+  // Only actively checked-in duty states qualify — NEVER 'Online', 'Offline', 'Completed', or 'Idle'
+  if (!['on duty', 'on site', 'checked in', 'in transit'].includes(empStatus)) return false;
+
+  // Must have a real check-in timestamp from today
+  const lastInMs = getAttendanceTimestampMs(emp.lastCheckIn);
+  if (!lastInMs) return false;
+  const lastInDate = new Date(lastInMs);
+  if (
+    lastInDate.getFullYear() !== now.getFullYear() ||
+    lastInDate.getMonth() !== now.getMonth() ||
+    lastInDate.getDate() !== now.getDate()
+  ) {
+    return false;
+  }
+
+  const todayFormatted = now.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }).toLowerCase();
+  const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  const empIds = new Set(
+    [emp.id, emp.idNum, emp.uid, emp.employeeId].filter(Boolean).map(v => String(v).trim().toLowerCase())
+  );
+  const empEmail = String(emp.email || emp.empEmail || '').trim().toLowerCase();
+  const empName = String(emp.name || '').trim().toLowerCase();
+
+  const alreadyHasRecordToday = existingRecords.some(rec => {
+    if (!rec) return false;
+    const raw = rec._raw || rec;
+    const recDateStr = String(rec.check_in_date || '').trim().toLowerCase();
+    const recRawDateMs = getAttendanceTimestampMs(raw.timeIn || raw.checkIn || raw.check_in || raw.date || raw.createdAt);
+    const recDateObj = recRawDateMs ? new Date(recRawDateMs) : null;
+    const isSameDay =
+      recDateStr === todayFormatted ||
+      recDateStr === todayIso ||
+      (recDateObj &&
+        recDateObj.getFullYear() === now.getFullYear() &&
+        recDateObj.getMonth() === now.getMonth() &&
+        recDateObj.getDate() === now.getDate());
+    if (!isSameDay) return false;
+
+    const recIds = [raw.employeeId, raw.employee_id, raw.empId, raw.employeeUid, raw.uid]
+      .filter(Boolean).map(v => String(v).trim().toLowerCase());
+    if (recIds.some(id => empIds.has(id))) return true;
+
+    const recEmail = String(raw.employeeEmail || raw.email || '').trim().toLowerCase();
+    if (empEmail && recEmail && empEmail === recEmail) return true;
+
+    const recName = String(rec.employee_name || raw.employeeName || raw.employee_name || raw.name || '').trim().toLowerCase();
+    if (empName && recName && empName === recName) return true;
+
+    return false;
+  });
+
+  return !alreadyHasRecordToday;
+}
+
 export default function Attendance() {
   const { matchesCompany } = useCompany();
   const [rawAttendance, setRawAttendance] = useState([]);
@@ -371,22 +581,38 @@ export default function Attendance() {
     };
   }
 
-  // Real-time Cloud Firestore listeners (single source of truth)
+  // Real-time Cloud Firestore listeners (single source of truth, cleanly deduplicated across Attendance & attendance)
   useEffect(() => {
     setLoading(true);
     try {
-      const mergeAndSet = (collKey, newDocs) => {
-        setRawAttendance(prev => {
-          const others = prev.filter(r => r._source !== collKey);
-          const incoming = newDocs.map(d => ({ ...normalizeRecord({ id: d.id, ...d.data() }), _source: collKey }));
-          const idMap = new Map();
-          [...others, ...incoming].forEach(r => { if (r.id) idMap.set(r.id, r); });
-          return Array.from(idMap.values());
-        });
+      const sourceBuckets = { Attendance: [], attendance: [] };
+      const commitMerged = () => {
+        const merged = deduplicateAttendanceRecords([
+          ...sourceBuckets.Attendance,
+          ...sourceBuckets.attendance,
+        ]);
+        setRawAttendance(merged);
         setLoading(false);
       };
-      const unsubAtt1 = onSnapshot(query(collection(db, 'attendance')), snap => mergeAndSet('attendance', snap.docs), () => setLoading(false));
-      const unsubAtt2 = onSnapshot(query(collection(db, 'Attendance')), snap => mergeAndSet('Attendance', snap.docs), () => setLoading(false));
+      const mapDocs = (collKey, docs) =>
+        docs.map(d => {
+          const data = d.data() || {};
+          const canonicalId = data.attendanceId || data.id || d.id;
+          return {
+            ...normalizeRecord({ ...data, id: canonicalId }),
+            _source: collKey,
+            _firestoreDocId: d.id,
+            _docRefs: [{ collection: collKey, docId: d.id }],
+          };
+        });
+      const unsubAtt1 = onSnapshot(query(collection(db, 'attendance')), snap => {
+        sourceBuckets.attendance = mapDocs('attendance', snap.docs);
+        commitMerged();
+      }, () => setLoading(false));
+      const unsubAtt2 = onSnapshot(query(collection(db, 'Attendance')), snap => {
+        sourceBuckets.Attendance = mapDocs('Attendance', snap.docs);
+        commitMerged();
+      }, () => setLoading(false));
       const unsubAsg1 = onSnapshot(query(collection(db, 'Assignments')), snap => setRawAssignments(snap.docs.map(d => ({ id: d.id, ...d.data() }))));
       const unsubAsg2 = onSnapshot(query(collection(db, 'assignments')), snap => {
         setRawAssignments(prev => {
@@ -508,28 +734,32 @@ export default function Attendance() {
       }
     });
 
-    // 2. Include active employees currently On Site / On Duty / In Transit who do not have an explicit attendance log doc yet
+    // 2. Include active employees currently On Duty / On Site / In Transit ONLY if they have NO real attendance record today
     employees.forEach(emp => {
-      if (emp.status && emp.status !== 'Offline') {
-        const empNameLower = (emp.name || '').toLowerCase();
+      if (shouldAddSyntheticEmployeeAttendance(emp, list, now)) {
         const autoEmpId = `emp_auto_att_${emp.id}`;
-        if (!existingKeys.has(empNameLower)) {
-          existingKeys.add(empNameLower);
-          list.push(normalizeRecord({
-            id: autoEmpId,
-            employee_name: emp.name,
-            site_name: emp.assignedSiteName || emp.assignedSite || emp.org || 'Assigned Site',
-            check_in: emp.lastCheckIn ? emp.lastCheckIn : '—',
-            check_out: '—',
-            duration: emp.status === 'Completed' ? '—' : 'On Site',
-            status: emp.status === 'On Duty' ? 'Checked In' : emp.status,
-            verification: emp.geofenceStatus === 'Outside Assigned Site' ? 'GPS Geofence' : 'Verified'
-          }));
+        if (!existingKeys.has(autoEmpId)) {
+          existingKeys.add(autoEmpId);
+          list.push({
+            ...normalizeRecord({
+              id: autoEmpId,
+              employeeId: emp.id,
+              employeeEmail: emp.email || '',
+              employee_name: emp.name,
+              site_name: emp.assignedSiteName || emp.assignedSite || emp.org || 'Assigned Site',
+              check_in: emp.lastCheckIn ? emp.lastCheckIn : '—',
+              check_out: '—',
+              duration: 'On Site',
+              status: emp.status === 'On Duty' ? 'Checked In' : emp.status,
+              verification: emp.geofenceStatus === 'Outside Assigned Site' ? 'GPS Geofence' : 'Verified'
+            }),
+            isSyntheticEmployeeRow: true,
+          });
         }
       }
     });
 
-    return list;
+    return deduplicateAttendanceRecords(list);
   }, [attendance, assignments, employees]);
 
   const filteredAtt = combinedAttendance.filter(a =>
@@ -574,11 +804,16 @@ export default function Attendance() {
       try {
         const idsToDelete = [...selectedIds];
         await Promise.all(idsToDelete.map(async id => {
+          const row = combinedAttendance.find(r => r.id === id);
           if (id.startsWith('att_missed_')) {
             const asgId = id.replace('att_missed_', '');
             await deleteDoc(doc(db, 'Assignments', asgId)).catch(() => {});
             await deleteDoc(doc(db, 'assignments', asgId)).catch(() => {});
           }
+          const docRefs = Array.isArray(row?._docRefs) ? row._docRefs : [];
+          await Promise.all(docRefs.map(ref =>
+            deleteDoc(doc(db, ref.collection, ref.docId)).catch(() => {})
+          ));
           await deleteDoc(doc(db, 'Attendance', id)).catch(() => {});
           await deleteDoc(doc(db, 'attendance', id)).catch(() => {});
           await deleteDoc(doc(db, 'attendance_logs', id)).catch(() => {});
@@ -606,6 +841,10 @@ export default function Attendance() {
           await deleteDoc(doc(db, 'Assignments', asgId)).catch(() => {});
           await deleteDoc(doc(db, 'assignments', asgId)).catch(() => {});
         }
+        const docRefs = Array.isArray(row._docRefs) ? row._docRefs : [];
+        await Promise.all(docRefs.map(ref =>
+          deleteDoc(doc(db, ref.collection, ref.docId)).catch(() => {})
+        ));
         await deleteDoc(doc(db, 'Attendance', id)).catch(() => {});
         await deleteDoc(doc(db, 'attendance', id)).catch(() => {});
         await deleteDoc(doc(db, 'attendance_logs', id)).catch(() => {});

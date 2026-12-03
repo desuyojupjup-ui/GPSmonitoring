@@ -607,8 +607,8 @@ export default function TopNav({ user, onLogout, onMenuToggle }) {
       </div>
 
       <div className="topnav-right">
-        {/* Platform Developer Badge vs Locked Company Tenant Indicator */}
-        {userIsDeveloper ? (
+        {/* Platform Developer Badge (Company name & logo now live in the Sidebar header) */}
+        {userIsDeveloper && (
           <div
             style={{
               display: 'flex', alignItems: 'center', gap: 6,
@@ -620,20 +620,7 @@ export default function TopNav({ user, onLogout, onMenuToggle }) {
             <Terminal size={14} color="#38BDF8" />
             <span>System Provider &bull; Developer Portal</span>
           </div>
-        ) : activeCompany ? (
-          <div style={{ display: 'flex', alignItems: 'center', gap: 7, background: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: 10, padding: '5px 10px', fontSize: 12, fontWeight: 700, color: '#334155' }}>
-            {activeCompany.logoUrl ? (
-              <img
-                src={activeCompany.logoUrl}
-                alt={activeCompany.name}
-                style={{ width: 18, height: 18, borderRadius: 4, objectFit: 'contain', background: '#FFFFFF' }}
-              />
-            ) : (
-              <Building2 size={14} color="#1E5ADB" />
-            )}
-            <span>{activeCompany.name}</span>
-          </div>
-        ) : null}
+        )}
 
         {/* Universal Search Bar (Company Portal only) */}
         {!userIsDeveloper && (

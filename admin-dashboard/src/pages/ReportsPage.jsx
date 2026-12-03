@@ -77,7 +77,16 @@ export default function ReportsPage() {
       let att1Docs = [], att2Docs = [];
       const mergeAtt = () => {
         const map = new Map();
-        [...att1Docs, ...att2Docs].forEach(d => { if (d.id) map.set(d.id, d); });
+        const hasCheckOut = (d) => Boolean(d?.timeOut || d?.checkOut || d?.check_out || d?.actualCheckOut);
+        // Put lowercase 'attendance' first so canonical 'Attendance' (and any checked-out doc) always wins
+        [...att2Docs, ...att1Docs].forEach(d => {
+          const canonicalId = d?.attendanceId || d?.id;
+          if (!canonicalId) return;
+          const prev = map.get(canonicalId);
+          if (!prev || (hasCheckOut(d) && !hasCheckOut(prev)) || (hasCheckOut(d) === hasCheckOut(prev))) {
+            map.set(canonicalId, { ...prev, ...d, id: canonicalId });
+          }
+        });
         setRawAttendance(Array.from(map.values()));
       };
 

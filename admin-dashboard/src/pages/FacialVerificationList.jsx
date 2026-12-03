@@ -981,6 +981,8 @@ export default function FacialVerificationList() {
                 ['Verification Status', selectedItem.status],
                 ['Verification Result', selectedItem._raw?.verificationResult || selectedItem.result],
                 ['Confidence', selectedItem.confidenceScore ? `${selectedItem.confidenceScore}%` : '—'],
+                ...(selectedItem._raw?.biometricDistance != null ? [['Biometric Distance', `${Number(selectedItem._raw.biometricDistance).toFixed(2)} (match <= 0.50)`]] : []),
+                ...(selectedItem._raw?.comparisonReason ? [['Match Details', selectedItem._raw.comparisonReason]] : []),
                 ['Requested By', selectedItem._raw?.requestedBy || '—'],
                 ['Location', selectedItem.location],
                 ['Timestamp', selectedItem.timestamp.toLocaleString()],

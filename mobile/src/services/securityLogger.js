@@ -3,7 +3,7 @@
 // best-effort and never throw to the caller (offline writes queue & sync
 // automatically via the Firestore SDK / offline AsyncStorage fallback).
 // ──────────────────────────────────────────────────────────────────────────
-import { collection, addDoc, serverTimestamp, doc, getDoc, updateDoc, ensureAuthenticatedSession } from '../firebase';
+import { auth, collection, addDoc, serverTimestamp, doc, getDoc, updateDoc, ensureAuthenticatedSession, syncEmployeeUserProfile } from '../firebase';
 import { db } from '../firebase';
 import { SECURITY } from './securityConfig';
 import { getSeverityForEventType, describeEvent } from './securityRiskScorer';
@@ -123,7 +123,14 @@ export async function writeSecurityEvent(params) {
   }
   const companyId = resolvedCompanyId || 'company_default';
 
-  if (!hasSchedule && eventType !== 'OVERTIME_SHIFT_EXCEEDED' && eventType !== 'EARLY_CHECKOUT') {
+  const bypassScheduleGate = (
+    eventType === 'OVERTIME_SHIFT_EXCEEDED' ||
+    eventType === 'EARLY_CHECKOUT' ||
+    eventType === 'LOCATION_TRACKING_DISABLED' ||
+    eventType === 'GPS_DISABLED'
+  );
+
+  if (!hasSchedule && !bypassScheduleGate) {
     console.log(`[securityLogger] Suppressed ${eventType} anomaly: Employee ${employee.name || employee.id || ''} has no active shift schedule today.`);
     return null;
   }
@@ -143,12 +150,14 @@ export async function writeSecurityEvent(params) {
     return null;
   }
 
-  // Ensure authenticated Firebase session before performing Firestore writes
+  // Ensure authenticated Firebase session and synced user_profiles doc before Firestore writes
   try {
     await ensureAuthenticatedSession();
+    await syncEmployeeUserProfile({ ...employee, companyId }).catch(() => {});
   } catch (authErr) {
     console.warn('[securityLogger] ensureAuthenticatedSession warning:', authErr?.message);
   }
+  const activeAuthUid = auth?.currentUser?.uid || employee.uid || null;
 
   const nowDate = new Date();
   const now = nowDate.toISOString();
@@ -174,8 +183,11 @@ export async function writeSecurityEvent(params) {
   const anomalyDoc = {
     companyId,
     employeeId: employee.id || null,
+    employeeDocId: employee.id || null,
+    employeeUid: activeAuthUid,
     employeeName: employee.name || 'Employee',
     employeeEmail: employee.email || null,
+    email: employee.email || null,
     employeeType: employee.workType || employee.employeeType || employee.type || 'Employee',
 
     type: humanType,
@@ -244,9 +256,12 @@ export async function writeSecurityEvent(params) {
     title: isOperationalNonFraud ? humanType : `AI Anomaly: ${humanType}`,
     description: `${humanType} recorded for ${employee.name || 'Employee'}. ${description}`,
     employeeId: employee.id || null,
+    employeeDocId: employee.id || null,
+    employeeUid: activeAuthUid,
     employee_id: employee.id || null,
     employeeName: employee.name || 'Employee',
     employeeEmail: employee.email || null,
+    email: employee.email || null,
     severity: severity,
     anomalyId: anomalyId || null,
     latitude: coords.latitude ?? null,
@@ -335,6 +350,10 @@ async function writeAdminNotification({ eventType, eventId, employee, companyId,
     title: label,
     message: `${label} — ${employee.name || 'Employee'}: ${description}`,
     employeeId: employee.id || null,
+    employeeDocId: employee.id || null,
+    employeeUid: auth?.currentUser?.uid || employee.uid || null,
+    employeeEmail: employee.email || null,
+    email: employee.email || null,
     employeeName: employee.name || null,
     severity: severity || 'Medium',
     relatedRecordId: eventId || null,
