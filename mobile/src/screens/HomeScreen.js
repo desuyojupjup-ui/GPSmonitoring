@@ -57,7 +57,7 @@ import {
 } from '../services/verificationScheduler';
 import presenceService from '../services/presenceService';
 import locationLogService, { LOCATION_UNAVAILABLE_MESSAGE } from '../services/locationLogService';
-import travelMonitorService from '../services/travelMonitorService';
+import travelMonitorService, { normalizeSiteKey } from '../services/travelMonitorService';
 import { fetchCurrentWeather } from '../services/weatherService';
 
 
@@ -167,10 +167,11 @@ export default function HomeScreen({ navigation, route, user: propUser }) {
   const [deferredWhileDriving, setDeferredWhileDriving] = useState(false);
   const [monitoringStatus, setMonitoringStatus] = useState(() => locationLogService.getMonitoringStatus());
   const [travelStatus, setTravelStatus] = useState(() => travelMonitorService.getSnapshot());
+  const [siteActionLoading, setSiteActionLoading] = useState(null);
   const [showDelayModal, setShowDelayModal] = useState(false);
   const [securityModal, setSecurityModal] = useState({ visible: false, failedCheck: 'vpn', reason: '' });
   const [activeAnomaly, setActiveAnomaly] = useState(null);
-  const [confirmModal, setConfirmModal] = useState({ visible: false, actionType: 'check_in' });
+  const [confirmModal, setConfirmModal] = useState({ visible: false, actionType: 'check_in', title: null, message: null, subMessage: null });
   const [pendingSyncCount, setPendingSyncCount] = useState(0);
   const [isSyncing, setIsSyncing] = useState(false);
   const [unresolvedAnomalyCount, setUnresolvedAnomalyCount] = useState(0);
@@ -976,6 +977,7 @@ export default function HomeScreen({ navigation, route, user: propUser }) {
               assignment: assignmentRef.current || assignment,
               assignedSitesList,
               attendanceId: todayRecord.id,
+              initialSiteVisits: Array.isArray(todayRecord.siteVisits) ? todayRecord.siteVisits : null,
             });
           }
           if (!isSchedulerActive() && currentEmp) {
@@ -1077,7 +1079,109 @@ export default function HomeScreen({ navigation, route, user: propUser }) {
     setConfirmModal({
       visible: true,
       actionType: 'check_in',
+      title: null,
+      message: 'Are you sure you want to proceed?',
+      subMessage: null,
     });
+  };
+
+  const handleSiteVisitAction = async (action, siteItem) => {
+    const currentlyCheckedIn = Boolean(
+      attendance && (attendance.timeIn || attendance.checkIn || attendance.check_in) &&
+      !(attendance.timeOut || attendance.checkOut || attendance.check_out || attendance.status === 'Completed' || attendance.status === 'Late Checkout')
+    );
+    if (!currentlyCheckedIn) {
+      Alert.alert('Check In Required', 'Please Check In first before recording site arrival or departure.');
+      return;
+    }
+
+    const siteKey = normalizeSiteKey(siteItem?.siteName || siteItem?.site?.name || siteItem?.id);
+    if (siteActionLoading) return;
+    setSiteActionLoading(siteKey);
+
+    try {
+      const servicesEnabled = await Location.hasServicesEnabledAsync().catch(() => false);
+      if (!servicesEnabled) {
+        Alert.alert(
+          'Turn On Location',
+          'Location / GPS services must be turned on to verify that you are inside the assigned site geofence.',
+          [
+            { text: 'Cancel', style: 'cancel' },
+            { text: 'Turn On Location', onPress: () => promptEnableDeviceLocation('services_off') },
+          ]
+        );
+        return;
+      }
+
+      const perm = await Location.requestForegroundPermissionsAsync();
+      if (perm?.status !== 'granted') {
+        Alert.alert('Location Permission Needed', 'Please allow location permission to verify your site visit.');
+        return;
+      }
+
+      const loc = await Location.getCurrentPositionAsync({
+        accuracy: Location.Accuracy.Highest,
+      });
+
+      const resolvedSiteObj = {
+        ...(siteItem?.site || {}),
+        id: siteItem?.site?.id || siteItem?.id || null,
+        name: siteItem?.siteName || siteItem?.site?.name || 'Assigned Site',
+        lat: siteItem?.site?.lat ?? siteItem?.site?.latitude ?? siteItem?.latitude ?? null,
+        lng: siteItem?.site?.lng ?? siteItem?.site?.longitude ?? siteItem?.longitude ?? null,
+        radius: siteItem?.radius ?? siteItem?.site?.radius ?? assignment?.geofenceRadius ?? 100,
+      };
+
+      // Ensure travelMonitorService is initialized for this active shift
+      if (!travelMonitorService.active && employee && attendance?.id) {
+        await travelMonitorService.start({
+          employee,
+          assignment,
+          assignedSitesList,
+          attendanceId: attendance.id,
+          initialSiteVisits: Array.isArray(attendance?.siteVisits) ? attendance.siteVisits : null,
+        });
+      }
+
+      const res = action === 'depart'
+        ? await travelMonitorService.recordSiteDeparture({
+            site: resolvedSiteObj,
+            coords: loc.coords,
+            isCheckedIn: true,
+          })
+        : await travelMonitorService.recordSiteArrival({
+            site: resolvedSiteObj,
+            coords: loc.coords,
+            isCheckedIn: true,
+          });
+
+      if (!res.ok) {
+        Alert.alert(
+          res.code === 'OUTSIDE_GEOFENCE' ? 'Outside Site Geofence' : 'Site Verification Blocked',
+          res.reason || 'You must be physically inside the assigned site geofence.'
+        );
+        return;
+      }
+
+      if (action === 'arrive') {
+        Alert.alert(
+          'Arrival Verified',
+          `You are confirmed inside ${resolvedSiteObj.name}'s geofence.\n\nTap "Mark Departure & Complete" once you finish at this site.`
+        );
+      } else {
+        const nextMsg = res.nextSiteName
+          ? `\n\nNext site: ${res.nextSiteName}. Travel time monitoring has started.`
+          : '\n\nAll assigned sites are verified and completed! You may now Check Out.';
+        Alert.alert(
+          'Site Visit Completed',
+          `Departure recorded for ${resolvedSiteObj.name} (${res.visit?.dwellMinutes ?? 0}m on site).${nextMsg}`
+        );
+      }
+    } catch (err) {
+      Alert.alert('GPS Verification Error', err?.message || 'Unable to verify your GPS location. Please try again.');
+    } finally {
+      setSiteActionLoading(null);
+    }
   };
 
   const requestCheckOut = () => {
@@ -1086,11 +1190,38 @@ export default function HomeScreen({ navigation, route, user: propUser }) {
       return;
     }
 
+    const empWt = (employee?.workType || employee?.employeeType || employee?.type || '').toString().toLowerCase();
+    const isFieldEmp = empWt.includes('mobile') || empWt.includes('field');
+    const requiresSiteAudit = isFieldEmp || assignedSitesList.length > 1;
+    const visitAudit = travelMonitorService.getCompletionAudit(assignedSitesList);
+
+    if (requiresSiteAudit && visitAudit.hasIncompleteVisits) {
+      const missedList = visitAudit.unvisitedSites.length > 0
+        ? `Unvisited site(s): ${visitAudit.unvisitedSites.join(', ')}.`
+        : '';
+      const noDepartList = visitAudit.arrivedNotDepartedSites.length > 0
+        ? `Arrival recorded without Departure: ${visitAudit.arrivedNotDepartedSites.join(', ')}.`
+        : '';
+      const detailLine = [missedList, noDepartList].filter(Boolean).join(' ');
+
+      setConfirmModal({
+        visible: true,
+        actionType: 'check_out',
+        title: 'Incomplete Site Visits',
+        message: 'Check out without completing all assigned sites?',
+        subMessage: `${detailLine} Checking out now will automatically log the unvisited site(s) and send an alert to your administrator.`,
+      });
+      return;
+    }
+
     // Requirement 10: NEVER disable Clock Out when scheduled shift ends.
     // Employees who are currently checked in must always be able to clock out (recording Late Checkout if past shift end).
     setConfirmModal({
       visible: true,
       actionType: 'check_out',
+      title: null,
+      message: 'Are you sure you want to proceed?',
+      subMessage: null,
     });
   };
 
@@ -1384,12 +1515,36 @@ export default function HomeScreen({ navigation, route, user: propUser }) {
 
       const finalAttendanceStatus = lateOutInfo.isLateOut ? 'Late Checkout' : 'Completed';
 
+      // Evaluate verified site visits BEFORE stopping monitoring
+      const empWtForAudit = (employee?.workType || employee?.employeeType || employee?.type || '').toString().toLowerCase();
+      const isFieldForAudit = empWtForAudit.includes('mobile') || empWtForAudit.includes('field');
+      const requiresSiteAudit = isFieldForAudit || assignedSitesList.length > 1;
+      const visitAudit = travelMonitorService.getCompletionAudit(assignedSitesList);
+      const hasIncompleteVisits = Boolean(requiresSiteAudit && visitAudit.hasIncompleteVisits);
+
       const checkoutPayload = {
         companyId,
         timeOut: serverTimestamp(),
         actualCheckOut: now.toISOString(),
         scheduledEnd: lateOutInfo.shiftEndStr !== 'Flexible' ? lateOutInfo.shiftEndStr : (attendance?.scheduledEnd || null),
         status: finalAttendanceStatus,
+        ...(visitAudit.totalAssigned > 0 ? {
+          siteVisits: visitAudit.siteVisitDetails,
+          assignedSiteNames: visitAudit.assignedSiteNames,
+          visitedSites: visitAudit.visitedSites,
+          completedSites: visitAudit.completedSites,
+          unvisitedSites: visitAudit.unvisitedSites,
+          arrivedNotDepartedSites: visitAudit.arrivedNotDepartedSites,
+          incompleteSites: visitAudit.incompleteSites,
+          totalAssignedSites: visitAudit.totalAssigned,
+          visitedSiteCount: visitAudit.visitedCount,
+          completedSiteCount: visitAudit.completedCount,
+          unvisitedSiteCount: visitAudit.unvisitedCount,
+          hasIncompleteSiteVisits: hasIncompleteVisits,
+          siteVisitStatus: visitAudit.allCompleted
+            ? 'All Sites Completed'
+            : (hasIncompleteVisits ? 'Incomplete Site Visits' : `${visitAudit.completedCount}/${visitAudit.totalAssigned} Completed`),
+        } : {}),
         ...(earlyInfo.isEarly ? {
           earlyCheckOut: true,
           earlyDeparture: true,
@@ -1409,7 +1564,15 @@ export default function HomeScreen({ navigation, route, user: propUser }) {
       await updateDoc(doc(db, 'Attendance', attendance.id), checkoutPayload);
       await setDoc(doc(db, 'attendance', attendance.id), checkoutPayload, { merge: true }).catch(() => {});
 
-      if (earlyInfo.isEarly) {
+      if (hasIncompleteVisits) {
+        const missedSummary = visitAudit.unvisitedSites.length > 0
+          ? `Unvisited: ${visitAudit.unvisitedSites.join(', ')}`
+          : `Incomplete: ${visitAudit.incompleteSites.join(', ')}`;
+        Alert.alert(
+          'Checked Out — Incomplete Site Visits',
+          `Check-out recorded (${visitAudit.completedCount}/${visitAudit.totalAssigned} assigned sites completed).\n\n${missedSummary}\n\nThis has been logged and reported to your administrator.`
+        );
+      } else if (earlyInfo.isEarly) {
         Alert.alert(
           'Early Check-Out Recorded',
           `You checked out ${earlyInfo.minutesEarly} min before your scheduled shift end (${earlyInfo.shiftEndStr}).`
@@ -1491,6 +1654,61 @@ export default function HomeScreen({ navigation, route, user: propUser }) {
           }).catch(() => null);
         }
 
+        // Requirements 4, 5 & 6: Log Incomplete Site Visits anomaly, Admin Notification & unvisited site report
+        if (hasIncompleteVisits) {
+          const incompleteDesc = `Employee ${employee.name || 'Employee'} checked out with incomplete site visits (${visitAudit.completedCount}/${visitAudit.totalAssigned} completed). ${visitAudit.unvisitedSites.length > 0 ? `Unvisited site(s): ${visitAudit.unvisitedSites.join(', ')}.` : ''}${visitAudit.arrivedNotDepartedSites.length > 0 ? ` Missing departure confirmation: ${visitAudit.arrivedNotDepartedSites.join(', ')}.` : ''}`.trim();
+          await writeSecurityEvent({
+            eventType: 'INCOMPLETE_SITE_VISITS',
+            employee: {
+              ...employee,
+              companyId,
+              id: employee.id,
+              name: employee.name,
+              email: employee.email || currentEmail,
+              employeeType: employee.workType || employee.employeeType || 'Mobile Field Employee',
+            },
+            assignment: asgForSecurity,
+            coords: curCoords,
+            relatedAttendanceId: attendance.id,
+            customDescription: incompleteDesc,
+            extra: {
+              visitedSites: visitAudit.visitedSites,
+              completedSites: visitAudit.completedSites,
+              unvisitedSites: visitAudit.unvisitedSites,
+              arrivedNotDepartedSites: visitAudit.arrivedNotDepartedSites,
+              incompleteSites: visitAudit.incompleteSites,
+              totalAssignedSites: visitAudit.totalAssigned,
+              siteVisitDetails: visitAudit.siteVisitDetails,
+            },
+          }).catch(() => null);
+        }
+
+        // Persist complete shift site-visit log to route_logs for reporting
+        if (visitAudit.totalAssigned > 0) {
+          await addDoc(collection(db, 'route_logs'), {
+            companyId,
+            attendanceId: attendance.id,
+            assignmentId: asgForSecurity.id || null,
+            employeeId: employee.id || null,
+            employeeDocId: employee.id || null,
+            employeeEmail: employee.email || currentEmail || null,
+            employeeName: employee.name || 'Employee',
+            assignedSiteNames: visitAudit.assignedSiteNames,
+            visitedSites: visitAudit.visitedSites,
+            completedSites: visitAudit.completedSites,
+            unvisitedSites: visitAudit.unvisitedSites,
+            arrivedNotDepartedSites: visitAudit.arrivedNotDepartedSites,
+            incompleteSites: visitAudit.incompleteSites,
+            totalAssignedSites: visitAudit.totalAssigned,
+            completedSiteCount: visitAudit.completedCount,
+            unvisitedSiteCount: visitAudit.unvisitedCount,
+            allCompleted: visitAudit.allCompleted,
+            siteVisitDetails: visitAudit.siteVisitDetails,
+            checkedOutAt: now.toISOString(),
+            timestamp: serverTimestamp(),
+          }).catch(() => {});
+        }
+
         await addDoc(collection(db, 'ActivityLogs'), {
           companyId,
           employee_id: employee.id,
@@ -1518,6 +1736,7 @@ export default function HomeScreen({ navigation, route, user: propUser }) {
       } catch (_) {}
 
       try {
+        await travelMonitorService.clearPersistedVisits(attendance.id).catch(() => {});
         await locationLogService.stopPeriodicLogging().catch(() => {});
       } catch (_) {}
 
@@ -2193,20 +2412,53 @@ export default function HomeScreen({ navigation, route, user: propUser }) {
                     Assigned Worksites ({assignedSitesList.length})
                   </Text>
                 </View>
-                <View style={{ backgroundColor: '#EEF2FF', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 12 }}>
-                  <Text style={{ fontSize: 11, fontWeight: '700', color: '#4F46E5' }}>Mobile Field</Text>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                  {isCheckedIn && !isCheckedOut && (
+                    <View style={{
+                      backgroundColor: travelStatus?.allCompleted ? '#DCFCE7' : '#FEF3C7',
+                      paddingHorizontal: 8,
+                      paddingVertical: 3,
+                      borderRadius: 12,
+                    }}>
+                      <Text style={{
+                        fontSize: 11,
+                        fontWeight: '700',
+                        color: travelStatus?.allCompleted ? '#166534' : '#92400E',
+                      }}>
+                        {travelStatus?.completedCount || 0}/{assignedSitesList.length} Completed
+                      </Text>
+                    </View>
+                  )}
+                  <View style={{ backgroundColor: '#EEF2FF', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 12 }}>
+                    <Text style={{ fontSize: 11, fontWeight: '700', color: '#4F46E5' }}>Mobile Field</Text>
+                  </View>
                 </View>
               </View>
             )}
 
             {assignedSitesList.map((siteItem, idx) => {
               const isMultiple = assignedSitesList.length > 1;
+              const siteKey = normalizeSiteKey(siteItem.siteName || siteItem.site?.name || siteItem.id);
+              const visitInfo = travelStatus?.siteVisits?.[siteKey] || null;
+              const visitState = visitInfo?.status || 'Pending'; // 'Pending' | 'Arrived' | 'Completed'
+              const isSiteBusy = siteActionLoading === siteKey;
               return (
                 <View key={siteItem.id || `asg_${idx}`} style={[styles.asgBentoCard, idx > 0 && { marginTop: 4 }]}>
                   <View style={styles.asgBentoHeader}>
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1, paddingRight: 8 }}>
-                      <View style={[styles.asgIconBg, isMultiple && { backgroundColor: '#F5F3FF' }]}>
-                        <Ionicons name={isMultiple ? "business" : "briefcase"} size={18} color={isMultiple ? "#7C3AED" : "#4F46E5"} />
+                      <View style={[
+                        styles.asgIconBg,
+                        visitState === 'Completed'
+                          ? { backgroundColor: '#DCFCE7' }
+                          : visitState === 'Arrived'
+                            ? { backgroundColor: '#FEF3C7' }
+                            : isMultiple && { backgroundColor: '#F5F3FF' }
+                      ]}>
+                        <Ionicons
+                          name={visitState === 'Completed' ? 'checkmark-circle' : (visitState === 'Arrived' ? 'location' : (isMultiple ? 'business' : 'briefcase'))}
+                          size={18}
+                          color={visitState === 'Completed' ? '#16A34A' : (visitState === 'Arrived' ? '#D97706' : (isMultiple ? '#7C3AED' : '#4F46E5'))}
+                        />
                       </View>
                       <View style={{ flex: 1 }}>
                         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
@@ -2222,8 +2474,24 @@ export default function HomeScreen({ navigation, route, user: propUser }) {
                         <Text style={styles.asgBentoTitle} numberOfLines={1}>{siteItem.siteName}</Text>
                       </View>
                     </View>
-                    <View style={styles.asgStatusBadge}>
-                      <Text style={styles.asgStatusText}>{siteItem.status || 'Active'}</Text>
+                    <View style={[
+                      styles.asgStatusBadge,
+                      visitState === 'Completed'
+                        ? { backgroundColor: '#DCFCE7' }
+                        : visitState === 'Arrived'
+                          ? { backgroundColor: '#FEF3C7' }
+                          : null
+                    ]}>
+                      <Text style={[
+                        styles.asgStatusText,
+                        visitState === 'Completed'
+                          ? { color: '#166534' }
+                          : visitState === 'Arrived'
+                            ? { color: '#92400E' }
+                            : null
+                      ]}>
+                        {visitState === 'Completed' ? 'Visited' : (visitState === 'Arrived' ? 'On Site' : (siteItem.status || 'Active'))}
+                      </Text>
                     </View>
                   </View>
 
@@ -2339,6 +2607,100 @@ export default function HomeScreen({ navigation, route, user: propUser }) {
                       </>
                     )}
                   </View>
+
+                  {/* Geofence-Verified Site Visit Action (Mark Arrived -> Mark Departure & Complete) */}
+                  {isCheckedIn && !isCheckedOut && (
+                    <View style={{ marginBottom: 10 }}>
+                      {visitState === 'Completed' ? (
+                        <View style={{
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          gap: 8,
+                          backgroundColor: '#ECFDF5',
+                          borderWidth: 1,
+                          borderColor: '#A7F3D0',
+                          borderRadius: 12,
+                          paddingVertical: 10,
+                          paddingHorizontal: 12,
+                        }}>
+                          <Ionicons name="checkmark-circle" size={20} color="#059669" />
+                          <View style={{ flex: 1 }}>
+                            <Text style={{ fontSize: 12.5, fontWeight: '800', color: '#065F46' }}>
+                              Site Visit Verified &amp; Completed
+                            </Text>
+                            <Text style={{ fontSize: 11, color: '#047857', marginTop: 2 }}>
+                              Arrived {formatTimeDisplay(visitInfo?.arrivedAt)} • Departed {formatTimeDisplay(visitInfo?.departedAt)}
+                              {visitInfo?.dwellMinutes != null ? ` (${visitInfo.dwellMinutes}m)` : ''}
+                            </Text>
+                          </View>
+                        </View>
+                      ) : visitState === 'Arrived' ? (
+                        <View style={{ gap: 6 }}>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 2 }}>
+                            <Ionicons name="checkmark-circle-outline" size={14} color="#059669" />
+                            <Text style={{ fontSize: 11, fontWeight: '700', color: '#047857' }}>
+                              Arrived at {formatTimeDisplay(visitInfo?.arrivedAt)} (Geofence Verified)
+                            </Text>
+                          </View>
+                          <TouchableOpacity
+                            style={{
+                              flexDirection: 'row',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              gap: 8,
+                              backgroundColor: '#D97706',
+                              paddingVertical: 12,
+                              paddingHorizontal: 14,
+                              borderRadius: 12,
+                              opacity: isSiteBusy ? 0.7 : 1,
+                            }}
+                            onPress={() => handleSiteVisitAction('depart', siteItem)}
+                            disabled={Boolean(siteActionLoading)}
+                            activeOpacity={0.85}
+                          >
+                            {isSiteBusy ? (
+                              <ActivityIndicator size="small" color="#FFFFFF" />
+                            ) : (
+                              <>
+                                <Ionicons name="exit-outline" size={18} color="#FFFFFF" />
+                                <Text style={{ color: '#FFFFFF', fontSize: 13.5, fontWeight: '800' }}>
+                                  Mark Departure &amp; Complete
+                                </Text>
+                              </>
+                            )}
+                          </TouchableOpacity>
+                        </View>
+                      ) : (
+                        <TouchableOpacity
+                          style={{
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            gap: 8,
+                            backgroundColor: '#059669',
+                            paddingVertical: 12,
+                            paddingHorizontal: 14,
+                            borderRadius: 12,
+                            opacity: isSiteBusy ? 0.7 : 1,
+                          }}
+                          onPress={() => handleSiteVisitAction('arrive', siteItem)}
+                          disabled={Boolean(siteActionLoading)}
+                          activeOpacity={0.85}
+                        >
+                          {isSiteBusy ? (
+                            <ActivityIndicator size="small" color="#FFFFFF" />
+                          ) : (
+                            <>
+                              <Ionicons name="location" size={18} color="#FFFFFF" />
+                              <Text style={{ color: '#FFFFFF', fontSize: 13.5, fontWeight: '800' }}>
+                                Mark Arrived (Verify Inside Geofence)
+                              </Text>
+                            </>
+                          )}
+                        </TouchableOpacity>
+                      )}
+                    </View>
+                  )}
 
                   <TouchableOpacity
                     style={styles.openMapNavBtn}
@@ -2459,7 +2821,9 @@ export default function HomeScreen({ navigation, route, user: propUser }) {
       <ActionConfirmModal
         visible={confirmModal.visible}
         actionType={confirmModal.actionType}
-        message="Are you sure you want to proceed?"
+        title={confirmModal.title || undefined}
+        message={confirmModal.message || 'Are you sure you want to proceed?'}
+        subMessage={confirmModal.subMessage || undefined}
         loading={checking}
         onConfirm={handleConfirmAction}
         onCancel={() => setConfirmModal(prev => ({ ...prev, visible: false }))}

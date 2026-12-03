@@ -159,7 +159,14 @@ export default function DelayIncidentModal({ visible, employee, assignment, onCl
                 ...data,
               };
             })
-            .filter(d => d.type === 'Security Alert' || d.type === 'Delay Report' || d.type === 'Incident' || (d.action && (d.action.includes('Report') || d.action.includes('Alert') || d.action.includes('Filed'))));
+            .filter(d => {
+              const t = String(d.type || '').trim();
+              const act = String(d.action || '').trim();
+              if (t === 'Security Anomaly' || t === 'Security Alert' || t === 'Location Monitoring' || t === 'Attendance' || t === 'Site Visit') {
+                return false;
+              }
+              return t === 'Delay Report' || t === 'Incident' || /^Filed (Delay Report|Incident Alert)/i.test(act);
+            });
           mergeAllReports();
         }, (err) => {
           console.warn('ActivityLogs listener warn:', err?.message);

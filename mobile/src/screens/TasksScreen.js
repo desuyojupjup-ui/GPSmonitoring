@@ -1,9 +1,12 @@
 import React, { useState, useEffect } from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, ScrollView, ActivityIndicator } from 'react-native';
+import { View, Text, StyleSheet, TouchableOpacity, ScrollView, ActivityIndicator, Alert } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
+import * as Location from 'expo-location';
 import { auth, db, collection, query, where, onSnapshot, getDocs, ensureAuthenticatedSession, getCleanEmployeeEmail } from '../firebase';
 import { isAssignmentDatePassed, resolveShift, getShiftScheduleDetails, isAssignmentForEmployee, deduplicateAssignments } from '../utils/assignmentUtils';
+import travelMonitorService, { normalizeSiteKey } from '../services/travelMonitorService';
+import { promptEnableDeviceLocation } from '../components/LocationRequiredModal';
 
 
 
@@ -13,6 +16,72 @@ export default function TasksScreen({ navigation, route, user: propUser }) {
   const [assignments, setAssignments] = useState([]);
   const [sites, setSites] = useState({});
   const [loading, setLoading] = useState(true);
+  const [travelStatus, setTravelStatus] = useState(() => travelMonitorService.getSnapshot());
+  const [siteActionLoading, setSiteActionLoading] = useState(null);
+
+  useEffect(() => {
+    return travelMonitorService.subscribe((ts) => setTravelStatus(ts));
+  }, []);
+
+  const handleTaskSiteVisitAction = async (action, sName, siteObj, item) => {
+    if (!travelStatus?.active) {
+      Alert.alert('Check In Required', 'Please Check In from the Home tab first before recording site arrival or departure.');
+      return;
+    }
+    const siteKey = normalizeSiteKey(sName);
+    if (siteActionLoading) return;
+    setSiteActionLoading(siteKey);
+    try {
+      const servicesEnabled = await Location.hasServicesEnabledAsync().catch(() => false);
+      if (!servicesEnabled) {
+        Alert.alert(
+          'Turn On Location',
+          'Location / GPS services must be turned on to verify that you are inside the assigned site geofence.',
+          [
+            { text: 'Cancel', style: 'cancel' },
+            { text: 'Turn On Location', onPress: () => promptEnableDeviceLocation('services_off') },
+          ]
+        );
+        return;
+      }
+      const perm = await Location.requestForegroundPermissionsAsync();
+      if (perm?.status !== 'granted') {
+        Alert.alert('Location Permission Needed', 'Please allow location permission to verify your site visit.');
+        return;
+      }
+      const loc = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Highest });
+      const resolvedSiteObj = {
+        ...(siteObj || {}),
+        id: siteObj?.id || item?.siteId || null,
+        name: sName,
+        lat: siteObj?.lat ?? siteObj?.latitude ?? item?.latitude ?? null,
+        lng: siteObj?.lng ?? siteObj?.longitude ?? item?.longitude ?? null,
+        radius: siteObj?.radius ?? item?.geofenceRadius ?? 100,
+      };
+      const res = action === 'depart'
+        ? await travelMonitorService.recordSiteDeparture({ site: resolvedSiteObj, coords: loc.coords, isCheckedIn: true })
+        : await travelMonitorService.recordSiteArrival({ site: resolvedSiteObj, coords: loc.coords, isCheckedIn: true });
+      if (!res.ok) {
+        Alert.alert(
+          res.code === 'OUTSIDE_GEOFENCE' ? 'Outside Site Geofence' : 'Site Verification Blocked',
+          res.reason || 'You must be physically inside the assigned site geofence.'
+        );
+        return;
+      }
+      if (action === 'arrive') {
+        Alert.alert('Arrival Verified', `Verified inside ${sName}'s geofence. Tap "Mark Departure & Complete" when finished.`);
+      } else {
+        const nextMsg = res.nextSiteName
+          ? `\n\nNext site: ${res.nextSiteName}. Travel monitoring started.`
+          : '\n\nAll assigned sites verified and completed!';
+        Alert.alert('Site Visit Completed', `Departure recorded for ${sName}.${nextMsg}`);
+      }
+    } catch (err) {
+      Alert.alert('GPS Verification Error', err?.message || 'Unable to verify your GPS location.');
+    } finally {
+      setSiteActionLoading(null);
+    }
+  };
 
   const currentEmail = getCleanEmployeeEmail(propUser, route?.params?.user, auth.currentUser);
   const formattedEmailName = currentEmail ? currentEmail.split('@')[0].split('.').map(p => p.charAt(0).toUpperCase() + p.slice(1)).join(' ') : '';
@@ -396,6 +465,10 @@ export default function TasksScreen({ navigation, route, user: propUser }) {
               || (typeof item.address === 'string' && item.address) 
               || 'GPS Live Monitoring Active';
             const sched = getShiftScheduleDetails(item, employee);
+            const siteKey = normalizeSiteKey(sName);
+            const visitInfo = travelStatus?.siteVisits?.[siteKey] || null;
+            const visitState = visitInfo?.status || 'Pending';
+            const isSiteBusy = siteActionLoading === siteKey;
 
             return (
               <View key={item.id || `asg_${index}`} style={styles.assignmentCard}>
@@ -511,6 +584,45 @@ export default function TasksScreen({ navigation, route, user: propUser }) {
                     </>
                   )}
                 </View>
+
+                {travelStatus?.active && (
+                  <View style={{ marginBottom: 10 }}>
+                    {visitState === 'Completed' ? (
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: '#ECFDF5', borderWidth: 1, borderColor: '#A7F3D0', borderRadius: 12, paddingVertical: 10, paddingHorizontal: 12 }}>
+                        <Ionicons name="checkmark-circle" size={18} color="#059669" />
+                        <Text style={{ fontSize: 12.5, fontWeight: '700', color: '#065F46', flex: 1 }}>
+                          Site Visit Verified &amp; Completed
+                        </Text>
+                      </View>
+                    ) : visitState === 'Arrived' ? (
+                      <TouchableOpacity
+                        style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, backgroundColor: '#D97706', paddingVertical: 11, borderRadius: 12, opacity: isSiteBusy ? 0.7 : 1 }}
+                        onPress={() => handleTaskSiteVisitAction('depart', sName, siteObj, item)}
+                        disabled={Boolean(siteActionLoading)}
+                      >
+                        {isSiteBusy ? <ActivityIndicator size="small" color="#FFFFFF" /> : (
+                          <>
+                            <Ionicons name="exit-outline" size={17} color="#FFFFFF" />
+                            <Text style={{ color: '#FFFFFF', fontSize: 13, fontWeight: '800' }}>Mark Departure &amp; Complete</Text>
+                          </>
+                        )}
+                      </TouchableOpacity>
+                    ) : (
+                      <TouchableOpacity
+                        style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, backgroundColor: '#059669', paddingVertical: 11, borderRadius: 12, opacity: isSiteBusy ? 0.7 : 1 }}
+                        onPress={() => handleTaskSiteVisitAction('arrive', sName, siteObj, item)}
+                        disabled={Boolean(siteActionLoading)}
+                      >
+                        {isSiteBusy ? <ActivityIndicator size="small" color="#FFFFFF" /> : (
+                          <>
+                            <Ionicons name="location" size={17} color="#FFFFFF" />
+                            <Text style={{ color: '#FFFFFF', fontSize: 13, fontWeight: '800' }}>Mark Arrived (Verify Inside Geofence)</Text>
+                          </>
+                        )}
+                      </TouchableOpacity>
+                    )}
+                  </View>
+                )}
 
                 <TouchableOpacity 
                   style={styles.detailBtn}

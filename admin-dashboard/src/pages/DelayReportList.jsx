@@ -118,7 +118,6 @@ export default function DelayReportList() {
   const { matchesCompany } = useCompany();
   const [delayDocs, setDelayDocs] = useState([]);
   const [incidentDocs, setIncidentDocs] = useState([]);
-  const [trackingDocs, setTrackingDocs] = useState([]);
   const [activityDocs, setActivityDocs] = useState([]);
   const [locationLogs, setLocationLogs] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -158,21 +157,26 @@ export default function DelayReportList() {
         console.warn('incident_reports listener error:', err);
       });
 
-      // 3. Subscribe to tracking_logs (legacy & dual-write)
-      const unsubTracking = onSnapshot(collection(db, 'tracking_logs'), (snap) => {
-        const docs = snap.docs.map(d => ({ id: d.id, _collection: 'tracking_logs', ...d.data() }));
-        setTrackingDocs(docs);
-      }, (err) => console.warn('tracking_logs listener error:', err));
-
-      // 4. Subscribe to ActivityLogs (security alerts / report logs)
+      // 3. Subscribe to ActivityLogs strictly for employee-filed Delay/Incident reports (NEVER GPS telemetry or AI anomalies)
       const unsubActivity = onSnapshot(collection(db, 'ActivityLogs'), (snap) => {
         const docs = snap.docs
           .map(d => ({ id: d.id, _collection: 'ActivityLogs', ...d.data() }))
-          .filter(d => d.type === 'Security Alert' || (d.action && (d.action.includes('Report') || d.action.includes('Alert') || d.action.includes('Filed'))));
+          .filter(d => {
+            const t = String(d.type || '').trim();
+            const act = String(d.action || '').trim();
+            if (t === 'Security Anomaly' || t === 'Security Alert' || t === 'Location Monitoring' || t === 'Attendance' || t === 'Site Visit') {
+              return false;
+            }
+            return (
+              t === 'Delay Report' ||
+              t === 'Incident' ||
+              /^Filed (Delay Report|Incident Alert)/i.test(act)
+            );
+          });
         setActivityDocs(docs);
       }, (err) => console.warn('ActivityLogs listener error:', err));
 
-      // 5. Subscribe to location_logs for GPS verification
+      // 4. Subscribe to location_logs for GPS verification
       const unsubLocLogs = onSnapshot(collection(db, 'location_logs'), (snap) => {
         const docs = snap.docs.map(d => ({ id: d.id, ...d.data() }));
         setLocationLogs(docs);
@@ -181,7 +185,6 @@ export default function DelayReportList() {
       return () => {
         unsubDelay();
         unsubIncident();
-        unsubTracking();
         unsubActivity();
         unsubLocLogs();
       };
@@ -263,6 +266,7 @@ export default function DelayReportList() {
           category: isDelay ? 'Delay' : 'Incident',
           reason: displayReason,
           incidentType: item.incidentType || displayReason,
+          delayDuration: Number(item.delayDuration) || 0,
           description: item.description || 'Report filed from mobile application.',
           latitude: item.latitude != null ? Number(item.latitude) : (item.lat != null ? Number(item.lat) : null),
           longitude: item.longitude != null ? Number(item.longitude) : (item.lng != null ? Number(item.lng) : null),
@@ -302,12 +306,11 @@ export default function DelayReportList() {
 
     delayDocs.forEach(d => addOrMerge(d, 'delay_reports'));
     incidentDocs.forEach(i => addOrMerge(i, 'incident_reports'));
-    trackingDocs.forEach(t => addOrMerge(t, 'tracking_logs'));
     activityDocs.forEach(a => addOrMerge(a, 'ActivityLogs'));
 
     const combined = Array.from(map.values());
     return combined.sort((a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime());
-  }, [delayDocs, incidentDocs, trackingDocs, activityDocs, matchesCompany]);
+  }, [delayDocs, incidentDocs, activityDocs, matchesCompany]);
 
   // Filtering
   const filtered = useMemo(() => {
@@ -467,7 +470,6 @@ export default function DelayReportList() {
         for (const id of idArray) {
           await deleteDoc(doc(db, 'delay_reports', id)).catch(() => {});
           await deleteDoc(doc(db, 'incident_reports', id)).catch(() => {});
-          await deleteDoc(doc(db, 'tracking_logs', id)).catch(() => {});
           await deleteDoc(doc(db, 'ActivityLogs', id)).catch(() => {});
         }
 
@@ -495,7 +497,6 @@ export default function DelayReportList() {
         for (const id of idArray) {
           await deleteDoc(doc(db, 'delay_reports', id)).catch(() => {});
           await deleteDoc(doc(db, 'incident_reports', id)).catch(() => {});
-          await deleteDoc(doc(db, 'tracking_logs', id)).catch(() => {});
           await deleteDoc(doc(db, 'ActivityLogs', id)).catch(() => {});
         }
 
@@ -1120,7 +1121,7 @@ export default function DelayReportList() {
                     <p style={{ margin: 0 }}><strong>Estimated Delay Duration:</strong> <span style={{ color: '#F59E0B', fontWeight: 700 }}>{selectedReport.delayDuration} Minutes</span></p>
                   )}
                   <p style={{ margin: 0 }}><strong>Description:</strong> {selectedReport.description}</p>
-                  <p style={{ margin: 0 }}><strong>Submitted Date & Time:</strong> {new Date(selectedReport.submittedAt).toLocaleString()}</p>
+                  <p style={{ margin: 0 }}><strong>Submitted Date & Time:</strong> {(() => { const v = selectedReport.submittedAt || selectedReport.timestamp || selectedReport.createdAt; const d = v?.toDate ? v.toDate() : (typeof v?.seconds === 'number' ? new Date(v.seconds * 1000) : new Date(v)); return d && !isNaN(d.getTime()) ? d.toLocaleString() : '—'; })()}</p>
                 </div>
               </div>
 
@@ -1132,7 +1133,7 @@ export default function DelayReportList() {
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', fontSize: '13px' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                     <span><strong>Coordinates:</strong> {Number(selectedReport.latitude || 0).toFixed(5)}, {Number(selectedReport.longitude || 0).toFixed(5)}</span>
-                    <span style={{ fontSize: '11px', color: '#64748B' }}>Accuracy: ±{selectedReport.locationAccuracy || 10}m</span>
+                    <span style={{ fontSize: '11px', color: '#64748B' }}>Accuracy: ±{Math.round(Number(selectedReport.locationAccuracy) || 10)}m</span>
                   </div>
 
                   {/* GPS Distance Comparison Box */}
@@ -1212,7 +1213,7 @@ export default function DelayReportList() {
                 {selectedReport.reviewedBy && (
                   <div style={{ fontSize: '12px', color: '#64748B', backgroundColor: '#FFFFFF', padding: '8px', borderRadius: '6px', border: '1px solid #E2E8F0', marginBottom: '12px' }}>
                     <p style={{ margin: 0 }}><strong>Reviewed By:</strong> {selectedReport.reviewedBy}</p>
-                    <p style={{ margin: '2px 0 0 0' }}><strong>Reviewed Date:</strong> {new Date(selectedReport.reviewedAt).toLocaleString()}</p>
+                    <p style={{ margin: '2px 0 0 0' }}><strong>Reviewed Date:</strong> {(() => { const v = selectedReport.reviewedAt; const d = v?.toDate ? v.toDate() : (typeof v?.seconds === 'number' ? new Date(v.seconds * 1000) : new Date(v)); return d && !isNaN(d.getTime()) ? d.toLocaleString() : '—'; })()}</p>
                   </div>
                 )}
 

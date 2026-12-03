@@ -16,6 +16,7 @@ import { writeSecurityEvent } from '../services/securityLogger';
 import ActionConfirmModal from '../components/ActionConfirmModal';
 import presenceService from '../services/presenceService';
 import locationLogService from '../services/locationLogService';
+import travelMonitorService from '../services/travelMonitorService';
 import { startSession as schedulerStart, stopSession as schedulerStop } from '../services/verificationScheduler';
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -626,12 +627,34 @@ export default function AttendanceScreen({ navigation, route, user: propUser }) 
       } catch (_) {}
 
       const finalStatus = lateOutInfo.isLateOut ? 'Late Checkout' : 'Completed';
+      const empWtAudit = (emp?.workType || emp?.employeeType || emp?.type || '').toString().toLowerCase();
+      const isFieldAudit = empWtAudit.includes('mobile') || empWtAudit.includes('field');
+      const visitAudit = travelMonitorService.getCompletionAudit();
+      const hasIncompleteVisits = Boolean((isFieldAudit || visitAudit.totalAssigned > 1) && visitAudit.hasIncompleteVisits);
+
       const checkoutPayload = {
         companyId,
         timeOut: serverTimestamp(),
         actualCheckOut: now.toISOString(),
         scheduledEnd: lateOutInfo.shiftEndStr !== 'Flexible' ? lateOutInfo.shiftEndStr : (rec?.scheduledEnd || null),
         status: finalStatus,
+        ...(visitAudit.totalAssigned > 0 ? {
+          siteVisits: visitAudit.siteVisitDetails,
+          assignedSiteNames: visitAudit.assignedSiteNames,
+          visitedSites: visitAudit.visitedSites,
+          completedSites: visitAudit.completedSites,
+          unvisitedSites: visitAudit.unvisitedSites,
+          arrivedNotDepartedSites: visitAudit.arrivedNotDepartedSites,
+          incompleteSites: visitAudit.incompleteSites,
+          totalAssignedSites: visitAudit.totalAssigned,
+          visitedSiteCount: visitAudit.visitedCount,
+          completedSiteCount: visitAudit.completedCount,
+          unvisitedSiteCount: visitAudit.unvisitedCount,
+          hasIncompleteSiteVisits: hasIncompleteVisits,
+          siteVisitStatus: visitAudit.allCompleted
+            ? 'All Sites Completed'
+            : (hasIncompleteVisits ? 'Incomplete Site Visits' : `${visitAudit.completedCount}/${visitAudit.totalAssigned} Completed`),
+        } : {}),
         ...(earlyInfo.isEarly ? {
           earlyCheckOut: true,
           earlyDeparture: true,
@@ -651,7 +674,15 @@ export default function AttendanceScreen({ navigation, route, user: propUser }) 
       await updateDoc(doc(db, 'Attendance', rec.id), checkoutPayload).catch(() => { });
       await setDoc(doc(db, 'attendance', rec.id), checkoutPayload, { merge: true }).catch(() => { });
 
-      if (earlyInfo.isEarly) {
+      if (hasIncompleteVisits) {
+        const missedSummary = visitAudit.unvisitedSites.length > 0
+          ? `Unvisited: ${visitAudit.unvisitedSites.join(', ')}`
+          : `Incomplete: ${visitAudit.incompleteSites.join(', ')}`;
+        Alert.alert(
+          'Checked Out — Incomplete Site Visits',
+          `Check-out recorded (${visitAudit.completedCount}/${visitAudit.totalAssigned} assigned sites completed).\n\n${missedSummary}\n\nThis has been logged and reported to your administrator.`
+        );
+      } else if (earlyInfo.isEarly) {
         Alert.alert(
           'Early Check-Out Recorded',
           `You checked out ${earlyInfo.minutesEarly} min before your scheduled shift end (${earlyInfo.shiftEndStr}).`
@@ -671,6 +702,57 @@ export default function AttendanceScreen({ navigation, route, user: propUser }) 
           siteName: rec?.siteName || emp?.assignedSite || 'Scheduled Post',
           shift: shiftToCheck || activeAsg?.shift || emp?.shift,
         };
+        if (hasIncompleteVisits) {
+          const incompleteDesc = `Employee ${emp?.name || 'Employee'} checked out with incomplete site visits (${visitAudit.completedCount}/${visitAudit.totalAssigned} completed). ${visitAudit.unvisitedSites.length > 0 ? `Unvisited site(s): ${visitAudit.unvisitedSites.join(', ')}.` : ''}${visitAudit.arrivedNotDepartedSites.length > 0 ? ` Missing departure confirmation: ${visitAudit.arrivedNotDepartedSites.join(', ')}.` : ''}`.trim();
+          await writeSecurityEvent({
+            eventType: 'INCOMPLETE_SITE_VISITS',
+            employee: {
+              ...emp,
+              companyId,
+              id: emp?.id,
+              name: emp?.name,
+              email: emp?.email || currentEmail,
+              employeeType: emp?.workType || emp?.employeeType || 'Mobile Field Employee',
+            },
+            assignment: asgForSec,
+            coords: curCoords,
+            relatedAttendanceId: rec?.id || null,
+            customDescription: incompleteDesc,
+            extra: {
+              visitedSites: visitAudit.visitedSites,
+              completedSites: visitAudit.completedSites,
+              unvisitedSites: visitAudit.unvisitedSites,
+              arrivedNotDepartedSites: visitAudit.arrivedNotDepartedSites,
+              incompleteSites: visitAudit.incompleteSites,
+              totalAssignedSites: visitAudit.totalAssigned,
+              siteVisitDetails: visitAudit.siteVisitDetails,
+            },
+          }).catch(() => null);
+        }
+        if (visitAudit.totalAssigned > 0) {
+          await addDoc(collection(db, 'route_logs'), {
+            companyId,
+            attendanceId: rec?.id || null,
+            assignmentId: activeAsg?.id || null,
+            employeeId: emp?.id || null,
+            employeeDocId: emp?.id || null,
+            employeeEmail: emp?.email || currentEmail || null,
+            employeeName: emp?.name || 'Employee',
+            assignedSiteNames: visitAudit.assignedSiteNames,
+            visitedSites: visitAudit.visitedSites,
+            completedSites: visitAudit.completedSites,
+            unvisitedSites: visitAudit.unvisitedSites,
+            arrivedNotDepartedSites: visitAudit.arrivedNotDepartedSites,
+            incompleteSites: visitAudit.incompleteSites,
+            totalAssignedSites: visitAudit.totalAssigned,
+            completedSiteCount: visitAudit.completedCount,
+            unvisitedSiteCount: visitAudit.unvisitedCount,
+            allCompleted: visitAudit.allCompleted,
+            siteVisitDetails: visitAudit.siteVisitDetails,
+            checkedOutAt: now.toISOString(),
+            timestamp: serverTimestamp(),
+          }).catch(() => {});
+        }
         if (earlyInfo.isEarly) {
           const departureDesc = `You checked out early at ${now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true })} before scheduled shift end (${earlyInfo.shiftEndStr}; ${earlyInfo.minutesEarly}m early departure).`;
           const anomalyDocId = await writeSecurityEvent({
@@ -762,6 +844,7 @@ export default function AttendanceScreen({ navigation, route, user: propUser }) 
       } catch (_) {}
 
       try {
+        await travelMonitorService.clearPersistedVisits(rec?.id).catch(() => {});
         await locationLogService.stopPeriodicLogging().catch(() => {});
       } catch (_) {}
 

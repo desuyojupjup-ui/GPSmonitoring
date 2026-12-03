@@ -70,6 +70,9 @@ export function describeEvent(eventType, extra = {}) {
       ? `Location tracking unavailable during active monitoring period (${extra.reason}).`
       : 'Location tracking is currently unavailable during active monitoring period.',
     TRAVEL_TIME_EXCEEDED: `Travel time exceeded from ${extra.origin || 'previous destination'} to ${extra.destination || 'next destination'} (${extra.elapsedMinutes ? extra.elapsedMinutes + 'm elapsed' : 'allowed travel window exceeded'}).`,
+    INCOMPLETE_SITE_VISITS: Array.isArray(extra.unvisitedSites) && extra.unvisitedSites.length > 0
+      ? `Employee checked out with unvisited assigned site(s): ${extra.unvisitedSites.join(', ')}.`
+      : 'Employee checked out without completing all assigned site visits.',
     LOCATION_UPDATE_INTERRUPTED: 'Location updates stopped unexpectedly during active shift.',
     UNUSUAL_GPS_ACCURACY: `GPS accuracy is unusually low (${extra.accuracy ? Math.round(extra.accuracy * 10) / 10 + 'm' : 'poor signal'}).`,
     UNAUTHORIZED_LOCATION: `You are outside the assigned geofence (${extra.distance ? Math.round(extra.distance) + 'm away' : 'location mismatch'}).`,

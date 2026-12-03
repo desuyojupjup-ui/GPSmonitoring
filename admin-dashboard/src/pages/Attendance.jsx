@@ -577,6 +577,14 @@ export default function Attendance() {
       scheduledEnd:  raw.scheduledEnd || null,
       status:        raw.status || (isLateCheckOut ? 'Late Checkout' : 'On Site'),
       verification:  raw.verification || (isMissed ? 'No Show' : (raw.inFence === false ? 'GPS Geofence' : 'Verified')),
+      siteVisits:    Array.isArray(raw.siteVisits) ? raw.siteVisits : [],
+      visitedSites:  Array.isArray(raw.visitedSites) ? raw.visitedSites : [],
+      completedSites: Array.isArray(raw.completedSites) ? raw.completedSites : [],
+      unvisitedSites: Array.isArray(raw.unvisitedSites) ? raw.unvisitedSites : [],
+      incompleteSites: Array.isArray(raw.incompleteSites) ? raw.incompleteSites : [],
+      totalAssignedSites: Number(raw.totalAssignedSites) || 0,
+      hasIncompleteSiteVisits: Boolean(raw.hasIncompleteSiteVisits),
+      siteVisitStatus: raw.siteVisitStatus || null,
       _raw:          raw,
     };
   }
@@ -985,6 +993,29 @@ export default function Attendance() {
                           {row.active_location && row.active_location !== row.site_name && (
                             <div style={{ fontSize: 11, color: '#64748B', marginTop: 2, display: 'flex', alignItems: 'center', gap: 4 }}>
                               <MapPin size={11} color="#94A3B8" /> {row.active_location}
+                            </div>
+                          )}
+                          {row.totalAssignedSites > 0 && (
+                            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginTop: 4 }}>
+                              <span style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: 4,
+                                padding: '2px 7px',
+                                borderRadius: 10,
+                                fontSize: 10,
+                                fontWeight: 700,
+                                background: row.hasIncompleteSiteVisits ? '#FEF2F2' : '#ECFDF5',
+                                color: row.hasIncompleteSiteVisits ? '#DC2626' : '#059669',
+                                border: `1px solid ${row.hasIncompleteSiteVisits ? '#FECACA' : '#A7F3D0'}`,
+                              }}>
+                                {row.hasIncompleteSiteVisits ? '⚠' : '✓'} {row.completedSites.length}/{row.totalAssignedSites} Sites Completed
+                              </span>
+                              {row.unvisitedSites.length > 0 && (
+                                <span style={{ fontSize: 10.5, fontWeight: 600, color: '#DC2626' }}>
+                                  Unvisited: {row.unvisitedSites.join(', ')}
+                                </span>
+                              )}
                             </div>
                           )}
                         </td>

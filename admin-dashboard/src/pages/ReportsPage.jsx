@@ -178,12 +178,14 @@ export default function ReportsPage() {
       return showToast('Export Notice', 'No attendance report records available to export.', 'warning');
     }
 
-    const headers = ['Report ID,Employee Name,Work Type,Site / Route,Check In,Check Out,Duration,Status,Date\n'];
+    const headers = ['Report ID,Employee Name,Work Type,Site / Route,Visited Sites,Unvisited Sites,Check In,Check Out,Duration,Status,Date\n'];
     const rows = filteredReports.map(r => [
       `"${r.id || ''}"`,
       `"${r.employee_name || r.employeeName || ''}"`,
       `"${r.workType || 'Fixed Site Employee'}"`,
       `"${r.site_name || r.site || ''}"`,
+      `"${Array.isArray(r.completedSites) && r.completedSites.length > 0 ? r.completedSites.join('; ') : (Array.isArray(r.visitedSites) ? r.visitedSites.join('; ') : '—')}"`,
+      `"${Array.isArray(r.unvisitedSites) && r.unvisitedSites.length > 0 ? r.unvisitedSites.join('; ') : 'None'}"`,
       `"${r.check_in || '—'}"`,
       `"${r.check_out || '—'}"`,
       `"${r.duration || '—'}"`,
@@ -443,6 +445,24 @@ export default function ReportsPage() {
                             Early Check-Out{row.minutesEarly ? ` (-${formatMinutesToHoursMins(row.minutesEarly)})` : ''}
                           </div>
                         )}
+                        {row.hasIncompleteSiteVisits && Array.isArray(row.unvisitedSites) && row.unvisitedSites.length > 0 && (
+                          <div style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 4,
+                            marginLeft: 6,
+                            background: '#FEF2F2',
+                            color: '#B91C1C',
+                            border: '1px solid #FECACA',
+                            padding: '2px 8px',
+                            borderRadius: 12,
+                            fontSize: 10,
+                            fontWeight: 700,
+                          }}>
+                            <AlertCircle size={11} color="#DC2626" />
+                            Unvisited: {row.unvisitedSites.join(', ')}
+                          </div>
+                        )}
                       </td>
                       <td style={{ padding: '10px 18px', whiteSpace: 'nowrap' }}>
                         <button
@@ -627,6 +647,39 @@ export default function ReportsPage() {
                   <div style={{ fontSize: 13, fontWeight: 800, color: '#0F172A', marginTop: 2 }}>{selectedReport.duration || '—'}</div>
                 </div>
               </div>
+
+              {Array.isArray(selectedReport.siteVisits) && selectedReport.siteVisits.length > 0 && (
+                <div style={{ background: '#F8FAFC', padding: '12px', borderRadius: '10px', border: '1px solid #E2E8F0', display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <span style={{ fontSize: 11, color: '#475569', fontWeight: 800 }}>SITE VISIT VERIFICATION LOG</span>
+                    <span style={{
+                      fontSize: 10.5, fontWeight: 700, padding: '2px 8px', borderRadius: 10,
+                      background: selectedReport.hasIncompleteSiteVisits ? '#FEF2F2' : '#ECFDF5',
+                      color: selectedReport.hasIncompleteSiteVisits ? '#DC2626' : '#059669',
+                    }}>
+                      {(selectedReport.completedSites || []).length}/{selectedReport.totalAssignedSites || selectedReport.siteVisits.length} Completed
+                    </span>
+                  </div>
+                  {selectedReport.siteVisits.map((sv, idx) => (
+                    <div key={`sv_${idx}`} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12, background: '#FFFFFF', padding: '8px 10px', borderRadius: 8, border: '1px solid #F1F5F9' }}>
+                      <div>
+                        <div style={{ fontWeight: 700, color: '#0F172A' }}>{sv.siteName}</div>
+                        <div style={{ fontSize: 10.5, color: '#64748B', marginTop: 2 }}>
+                          {sv.arrivedAt ? `Arrived ${formatReportTime(sv.arrivedAt)}` : 'Not visited'}
+                          {sv.departedAt ? ` • Departed ${formatReportTime(sv.departedAt)}` : ''}
+                        </div>
+                      </div>
+                      <span style={{
+                        fontSize: 10.5, fontWeight: 700, padding: '2px 8px', borderRadius: 10,
+                        background: sv.status === 'Completed' ? '#ECFDF5' : (sv.status === 'Arrived' ? '#FFFBEB' : '#FEF2F2'),
+                        color: sv.status === 'Completed' ? '#059669' : (sv.status === 'Arrived' ? '#B45309' : '#DC2626'),
+                      }}>
+                        {sv.status === 'Completed' ? '✓ Visited' : (sv.status === 'Arrived' ? 'On Site' : '✕ Unvisited')}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
 
               {selectedReport.notes && (
                 <div>

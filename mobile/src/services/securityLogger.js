@@ -39,6 +39,7 @@ export function getAnomalyHumanType(eventType) {
     GPS_DISABLED: 'Location Tracking Disabled',
     LOCATION_TRACKING_DISABLED: 'Location Tracking Disabled',
     TRAVEL_TIME_EXCEEDED: 'Travel Time Exceeded',
+    INCOMPLETE_SITE_VISITS: 'Incomplete Site Visits',
     LOCATION_UPDATE_INTERRUPTED: 'Telemetry Interrupted',
     UNUSUAL_GPS_ACCURACY: 'GPS Accuracy Degradation',
     MULTIPLE_SECURITY_SIGNALS: 'Multiple Anomaly Signals',
@@ -61,6 +62,7 @@ export function getAnomalyConfidence(eventType) {
     GPS_DISABLED: '95%',
     LOCATION_TRACKING_DISABLED: '100%',
     TRAVEL_TIME_EXCEEDED: '95%',
+    INCOMPLETE_SITE_VISITS: '100%',
   };
   return map[eventType] || '90%';
 }
@@ -127,7 +129,8 @@ export async function writeSecurityEvent(params) {
     eventType === 'OVERTIME_SHIFT_EXCEEDED' ||
     eventType === 'EARLY_CHECKOUT' ||
     eventType === 'LOCATION_TRACKING_DISABLED' ||
-    eventType === 'GPS_DISABLED'
+    eventType === 'GPS_DISABLED' ||
+    eventType === 'INCOMPLETE_SITE_VISITS'
   );
 
   if (!hasSchedule && !bypassScheduleGate) {
@@ -176,6 +179,7 @@ export async function writeSecurityEvent(params) {
     eventType === 'LOCATION_TRACKING_DISABLED' ||
     eventType === 'GPS_DISABLED' ||
     eventType === 'TRAVEL_TIME_EXCEEDED' ||
+    eventType === 'INCOMPLETE_SITE_VISITS' ||
     eventType === 'OVERTIME_SHIFT_EXCEEDED' ||
     eventType === 'EARLY_CHECKOUT'
   );
@@ -218,6 +222,13 @@ export async function writeSecurityEvent(params) {
       actualCurrentTime: extra.actualCurrentTime || null,
       elapsedMinutes: extra.elapsedMinutes ?? null,
       allowedWindowMinutes: extra.allowedWindowMinutes ?? null,
+      visitedSites: Array.isArray(extra.visitedSites) ? extra.visitedSites : null,
+      completedSites: Array.isArray(extra.completedSites) ? extra.completedSites : null,
+      unvisitedSites: Array.isArray(extra.unvisitedSites) ? extra.unvisitedSites : null,
+      arrivedNotDepartedSites: Array.isArray(extra.arrivedNotDepartedSites) ? extra.arrivedNotDepartedSites : null,
+      incompleteSites: Array.isArray(extra.incompleteSites) ? extra.incompleteSites : null,
+      totalAssignedSites: extra.totalAssignedSites ?? null,
+      siteVisitDetails: Array.isArray(extra.siteVisitDetails) ? extra.siteVisitDetails : null,
     } : {}),
 
     previousLatitude: prevCoords?.latitude ?? null,
@@ -332,6 +343,7 @@ async function writeAdminNotification({ eventType, eventId, employee, companyId,
     GPS_DISABLED: 'Location Tracking Disabled',
     LOCATION_TRACKING_DISABLED: 'Location Tracking Disabled',
     TRAVEL_TIME_EXCEEDED: 'Travel Time Exceeded',
+    INCOMPLETE_SITE_VISITS: 'Incomplete Site Visits Detected',
     UNAUTHORIZED_LOCATION: 'Unauthorized Location',
     OVERTIME_SHIFT_EXCEEDED: 'Late Checkout / Shift Exceeded',
     EARLY_CHECKOUT: 'Early Checkout Detected',

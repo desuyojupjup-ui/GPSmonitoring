@@ -787,7 +787,7 @@ class LocationLogService {
     }
   }
 
-  async startPeriodicLogging({ employee, site, assignment, assignedSitesList = [], attendanceId }) {
+  async startPeriodicLogging({ employee, site, assignment, assignedSitesList = [], attendanceId, initialSiteVisits = null }) {
     await this.stopPeriodicLogging();
 
     // Requirement 10: Do not start active location monitoring if scheduled shift has already ended
@@ -831,12 +831,13 @@ class LocationLogService {
 
     await this.getResolvedSiteGeofence();
 
-    // Start Travel Time monitor for Mobile Field Employees (Req 14)
-    travelMonitorService.start({
+    // Start Site Visit Verification & Travel Time monitor
+    await travelMonitorService.start({
       employee,
       assignment,
       assignedSitesList,
       attendanceId,
+      initialSiteVisits,
     });
 
     try {
@@ -885,6 +886,9 @@ class LocationLogService {
           attendanceId: session.attendanceId,
           trigger: 'periodic_shift_check',
         });
+
+        // Also check travel timeout on every periodic tick (even if phone is stationary)
+        await travelMonitorService.checkTravelTimeout(this.lastKnownCoords).catch(() => {});
       } catch (tickErr) {
         console.warn('[locationLogService] periodic check notice:', tickErr?.message);
       }

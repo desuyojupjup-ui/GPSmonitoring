@@ -461,6 +461,11 @@ export default function AnomalyList() {
     const et = (a.eventType || '').toUpperCase();
     return et === 'LOCATION_TRACKING_DISABLED' || et === 'GPS_DISABLED' || t.includes('location tracking disabled') || t.includes('gps disabled');
   }).length;
+  const catSiteVisits = anomalies.filter(a => {
+    const t = (a.type || '').toLowerCase();
+    const et = (a.eventType || '').toUpperCase();
+    return et === 'INCOMPLETE_SITE_VISITS' || et === 'TRAVEL_TIME_EXCEEDED' || t.includes('incomplete site') || t.includes('travel time');
+  }).length;
   const catFace = anomalies.filter(a => (a.type || '').toLowerCase().includes('face') || (a.type || '').toLowerCase().includes('biometric')).length;
   const catAttendance = anomalies.filter(a => (a.type || '').toLowerCase().includes('attendance') || (a.type || '').toLowerCase().includes('shift') || (a.type || '').toLowerCase().includes('check-in') || (a.type || '').toLowerCase().includes('check-out')).length;
   const catInactivity = anomalies.filter(a => (a.type || '').toLowerCase().includes('inactivity') || (a.type || '').toLowerCase().includes('idle')).length;
@@ -468,6 +473,7 @@ export default function AnomalyList() {
   const horizontalBarData = [
     { type: 'Velocity', count: catVelocity, color: '#EF4444' },
     { type: 'Geofence', count: catGeofence, color: '#F59E0B' },
+    { type: 'Site Visits', count: catSiteVisits, color: '#7C3AED' },
     { type: 'Location Off', count: catLocationOff, color: '#DC2626' },
     { type: 'Shift Schedule', count: catAttendance, color: '#EC4899' },
     { type: 'Biometric', count: catFace, color: '#6366F1' },
@@ -976,6 +982,48 @@ export default function AnomalyList() {
               <p style={{ margin: 0 }}><strong>Description:</strong> {selectedAnomaly.description || 'Fast travel speed anomaly detected.'}</p>
               <p style={{ margin: 0 }}><strong>Location:</strong> {selectedAnomaly.location || 'N/A'}</p>
               <p style={{ margin: 0 }}><strong>Status:</strong> {selectedAnomaly.status}</p>
+
+              {/* UNVISITED / VISITED SITES BREAKDOWN (Requirement 6) */}
+              {(Array.isArray(selectedAnomaly.unvisitedSites) || Array.isArray(selectedAnomaly.visitedSites)) && (
+                <div style={{ marginTop: '6px', padding: '10px 12px', backgroundColor: '#FFFFFF', borderRadius: '10px', border: '1px solid #E2E8F0', display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  {Array.isArray(selectedAnomaly.unvisitedSites) && selectedAnomaly.unvisitedSites.length > 0 && (
+                    <div>
+                      <div style={{ fontSize: '11px', fontWeight: 700, color: '#DC2626', marginBottom: 4 }}>Unvisited Assigned Sites ({selectedAnomaly.unvisitedSites.length}):</div>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                        {selectedAnomaly.unvisitedSites.map((s, idx) => (
+                          <span key={`unv_${idx}`} style={{ fontSize: '11px', fontWeight: 700, background: '#FEF2F2', color: '#B91C1C', border: '1px solid #FECACA', padding: '2px 8px', borderRadius: 12 }}>
+                            ✕ {s}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  {Array.isArray(selectedAnomaly.arrivedNotDepartedSites) && selectedAnomaly.arrivedNotDepartedSites.length > 0 && (
+                    <div>
+                      <div style={{ fontSize: '11px', fontWeight: 700, color: '#B45309', marginBottom: 4 }}>Arrived Without Departure ({selectedAnomaly.arrivedNotDepartedSites.length}):</div>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                        {selectedAnomaly.arrivedNotDepartedSites.map((s, idx) => (
+                          <span key={`nd_${idx}`} style={{ fontSize: '11px', fontWeight: 700, background: '#FFFBEB', color: '#92400E', border: '1px solid #FDE68A', padding: '2px 8px', borderRadius: 12 }}>
+                            ⏳ {s}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  {Array.isArray(selectedAnomaly.completedSites) && selectedAnomaly.completedSites.length > 0 && (
+                    <div>
+                      <div style={{ fontSize: '11px', fontWeight: 700, color: '#059669', marginBottom: 4 }}>Verified &amp; Completed Sites ({selectedAnomaly.completedSites.length}):</div>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                        {selectedAnomaly.completedSites.map((s, idx) => (
+                          <span key={`vis_${idx}`} style={{ fontSize: '11px', fontWeight: 700, background: '#ECFDF5', color: '#065F46', border: '1px solid #A7F3D0', padding: '2px 8px', borderRadius: 12 }}>
+                            ✓ {s}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* EMPLOYEE DIRECT RESPONSE SECTION */}
               {selectedAnomaly.employeeResponse ? (

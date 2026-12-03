@@ -375,13 +375,25 @@ function ActivityFeedItem({ avatar, name, action, time, status, color }) {
 // ── Anomaly Helper Utilities ──
 const getTsMillis = (ts) => {
   if (!ts) return 0;
+  if (ts instanceof Date) return isNaN(ts.getTime()) ? 0 : ts.getTime();
   if (ts?.toDate && typeof ts.toDate === 'function') {
-    try { return ts.toDate().getTime(); } catch (_) {}
+    try { const d = ts.toDate(); return isNaN(d.getTime()) ? 0 : d.getTime(); } catch (_) {}
   }
   if (typeof ts?.seconds === 'number') return ts.seconds * 1000;
-  if (typeof ts === 'number') return ts;
+  if (typeof ts?._seconds === 'number') return ts._seconds * 1000;
+  if (typeof ts === 'number') return Number.isFinite(ts) ? ts : 0;
   const d = new Date(ts);
   return isNaN(d.getTime()) ? 0 : d.getTime();
+};
+
+const formatLogTime = (log) => {
+  const millis = getTsMillis(log?.timestamp || log?.recordedAt || log?.createdAt);
+  if (!millis) return 'Just now';
+  const d = new Date(millis);
+  const now = new Date();
+  const timeStr = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  if (d.toDateString() === now.toDateString()) return timeStr;
+  return `${d.toLocaleDateString([], { month: 'short', day: 'numeric' })}, ${timeStr}`;
 };
 
 const formatAnomalyTime = (ts) => {
@@ -1780,7 +1792,11 @@ export default function Dashboard() {
 
   const employees = useMemo(() => rawEmployees.filter(matchesCompany), [rawEmployees, matchesCompany]);
   const sites = useMemo(() => rawSites.filter(matchesCompany), [rawSites, matchesCompany]);
-  const recentLogs = useMemo(() => rawRecentLogs.filter(matchesCompany), [rawRecentLogs, matchesCompany]);
+  const recentLogs = useMemo(() => {
+    return rawRecentLogs
+      .filter(matchesCompany)
+      .sort((a, b) => getTsMillis(b.timestamp || b.recordedAt || b.createdAt) - getTsMillis(a.timestamp || a.recordedAt || a.createdAt));
+  }, [rawRecentLogs, matchesCompany]);
   const assignments = useMemo(() => rawAssignments.filter(matchesCompany), [rawAssignments, matchesCompany]);
   const attendance = useMemo(() => rawAttendance.filter(matchesCompany), [rawAttendance, matchesCompany]);
   const anomalies = useMemo(() => rawAnomalies.filter(matchesCompany), [rawAnomalies, matchesCompany]);
@@ -2032,7 +2048,7 @@ export default function Dashboard() {
     avatar: null,
     name: log.empName || log.employeeName || log.user || 'Field Employee',
     action: log.action || log.event || log.reason || 'GPS Telemetry Logged',
-    time: log.timestamp ? new Date(log.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Just now',
+    time: formatLogTime(log),
     status: log.status || (log.event === 'Exit' ? 'breach' : 'check-in'),
     color: log.event === 'Exit' ? '#EF4444' : '#3B82F6'
   }));
@@ -2275,7 +2291,7 @@ export default function Dashboard() {
               <div style={{ padding: 20, textAlign: 'center', color: '#9CA3AF', fontSize: 13 }}>No recent activity.</div>
             ) : recentLogs.slice(0, 5).map((a, i) => {
               const empName = a.empName || a.employeeName || a.user || 'Unknown';
-              const timeStr = a.timestamp ? new Date(a.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Just now';
+              const timeStr = formatLogTime(a);
               return (
                 <div key={i} className="activity-item">
                   <div className="activity-avatar" style={{ background: '#3B82F6', overflow: 'hidden' }}>
