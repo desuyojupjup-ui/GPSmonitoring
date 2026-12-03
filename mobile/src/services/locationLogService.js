@@ -30,7 +30,7 @@ import {
   subscribeToLogout,
 } from '../firebase';
 import { evaluateGeofence, parseRadius } from '../utils/geo';
-import { resolveShift, isScheduledShiftEnded } from '../utils/assignmentUtils';
+import { resolveShift, isScheduledShiftEnded, isMobileFieldEmployee } from '../utils/assignmentUtils';
 import { writeSecurityEvent } from './securityLogger';
 import travelMonitorService from './travelMonitorService';
 
@@ -414,10 +414,9 @@ class LocationLogService {
     const { employee, assignment, attendanceId } = session;
     const companyId = employee?.companyId || assignment?.companyId || 'company_default';
 
-    const empWorkType = (employee?.workType || employee?.employeeType || assignment?.employeeType || employee?.type || '').toString().toLowerCase();
-    const isFieldEmp = empWorkType.includes('mobile') || empWorkType.includes('field');
+    const isFieldEmp = isMobileFieldEmployee(employee, assignment, session.assignedSitesList);
 
-    // For Mobile Field Employees: delegate to travelMonitorService (Req 14)
+    // For Mobile Field Employees: NEVER trigger Geofence Boundary Violation anomalies; delegate to travelMonitorService
     if (isFieldEmp) {
       await travelMonitorService.processLocation({ latitude, longitude, accuracy });
       return null;

@@ -10,7 +10,7 @@ import {
   auth, db, collection, onSnapshot, addDoc, setDoc, updateDoc,
   doc, serverTimestamp, getDocs, query, orderBy, getCleanEmployeeEmail
 } from '../firebase';
-import { isMobileFieldWithoutSite, checkEarlyCheckout, checkLateCheckout, checkLateCheckIn, isScheduledShiftEnded, resolveShift, isAttendanceRecordFlagged, calculateMonthlyAttendanceMetrics, hasActiveShiftSchedule, hasActiveSiteAssignment, isAssignmentDatePassed, isAssignmentActiveToday, isAssignmentForEmployee } from '../utils/assignmentUtils';
+import { isMobileFieldEmployee, isMobileFieldWithoutSite, checkEarlyCheckout, checkLateCheckout, checkLateCheckIn, isScheduledShiftEnded, resolveShift, isAttendanceRecordFlagged, calculateMonthlyAttendanceMetrics, hasActiveShiftSchedule, hasActiveSiteAssignment, isAssignmentDatePassed, isAssignmentActiveToday, isAssignmentForEmployee } from '../utils/assignmentUtils';
 import { verifyGeofence } from '../services/geofence';
 import { writeSecurityEvent } from '../services/securityLogger';
 import ActionConfirmModal from '../components/ActionConfirmModal';
@@ -490,6 +490,7 @@ export default function AttendanceScreen({ navigation, route, user: propUser }) 
       const statusText = isLate ? 'Late' : 'On Site';
 
       const companyId = emp.companyId || activeAssignmentRef.current?.companyId || 'company_default';
+      const isFieldCheckIn = isMobileFieldEmployee(emp, activeAssignmentRef.current);
       const attData = {
         companyId,
         employee_id: emp.id,
@@ -513,7 +514,7 @@ export default function AttendanceScreen({ navigation, route, user: propUser }) 
         late: isLate,
         minutesLate: isLate ? lateInfo.minutesLate : 0,
         anomalyFlag: isLate ? 'Late Check-In' : null,
-        inFence: Boolean(matchedSite),
+        inFence: isFieldCheckIn ? true : Boolean(matchedSite),
         latitude: loc.coords.latitude,
         longitude: loc.coords.longitude,
         verification: 'GPS',
@@ -546,6 +547,7 @@ export default function AttendanceScreen({ navigation, route, user: propUser }) 
         locationLogService.startPeriodicLogging({
           employee: emp,
           site: siteForLogging,
+          assignment: activeAssignmentRef.current || null,
           attendanceId: attId,
         });
 

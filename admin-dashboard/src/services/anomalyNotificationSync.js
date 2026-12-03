@@ -255,9 +255,17 @@ export function startAnomalyNotificationSync(onNewAlert, activeCompanyId = 'ALL'
           if (!recordMatchesCompany(emp, activeCompanyId)) return;
 
           const empCompanyId = emp.companyId || DEFAULT_COMPANY_ID;
-          const empWorkType = (emp.workType || emp.employeeType || emp.type || '').toString().toLowerCase();
-          const isFieldEmp = empWorkType.includes('mobile') || empWorkType.includes('field');
-          if (isFieldEmp) return;
+          const empWorkType = `${emp.workType || ''} ${emp.employeeType || ''} ${emp.type || ''} ${emp.role || ''}`.toLowerCase();
+          const isFieldEmp =
+            empWorkType.includes('mobile') ||
+            empWorkType.includes('field') ||
+            (Array.isArray(emp.assignedSites) && emp.assignedSites.length > 1) ||
+            (Array.isArray(emp.assignedDestinations) && emp.assignedDestinations.length > 0) ||
+            (Array.isArray(emp.destinationSchedule) && emp.destinationSchedule.length > 0) ||
+            Boolean(emp.assignedSite && String(emp.assignedSite).includes(',')) ||
+            Boolean(emp.travelStatus);
+          const isExplicitFixed = String(emp.workType || '').toLowerCase().includes('fixed');
+          if (isFieldEmp || !isExplicitFixed) return;
 
           const rawStatus = (emp.status || '').toString().trim();
           const isActivelyOnDuty = (rawStatus === 'On Duty' || rawStatus === 'On Site') && emp.isOnline !== false;

@@ -24,6 +24,7 @@ import { getDeviceId, getPublicIp } from './deviceInfo';
 import {
   writeSecurityLog, writeAttendanceLog, writeFraudReport, writeGeofenceEvent, writeSecurityEvent,
 } from './securityLogger';
+import { isMobileFieldEmployee } from '../utils/assignmentUtils';
 import { auth } from '../firebase';
 
 // Capture N quick fixes so consistency/speed checks have data to compare.
@@ -76,7 +77,7 @@ function buildReport({ employee, site, latest, deviceId, ip }) {
  * Run all checks. Returns { passed, failedCheck, reason, report }.
  * Caller shows SecurityWarningModal({ failedCheck, reason }) when !passed.
  */
-export async function runPreAttendanceChecks({ employee, site, allSites = [], action = 'time_in' }) {
+export async function runPreAttendanceChecks({ employee, assignment = null, site, allSites = [], action = 'time_in' }) {
   // Permission first.
   const { status } = await Location.requestForegroundPermissionsAsync();
   if (status !== 'granted') {
@@ -210,8 +211,8 @@ export async function runPreAttendanceChecks({ employee, site, allSites = [], ac
   }
 
   // 5. Geofence Check & Active Location Resolution
-  const empWorkType = (employee?.workType || employee?.employeeType || employee?.type || '').toString().toLowerCase();
-  const isFieldEmployee = empWorkType.includes('mobile') || empWorkType.includes('field');
+  // Geofence Boundary Violation anomalies apply ONLY to Fixed Site Employees — NEVER Mobile Field Employees.
+  const isFieldEmployee = isMobileFieldEmployee(employee, assignment, site);
 
   const parseRad = (v) => {
     if (v === null || v === undefined) return 0;
@@ -240,10 +241,8 @@ export async function runPreAttendanceChecks({ employee, site, allSites = [], ac
     };
   }
 
-  // Verify against assigned site(s)
+  // Verify against assigned site(s) for matchedSite resolution
   const geo = verifyGeofence(latest.latitude, latest.longitude, effectiveSite, latest.accuracy);
-  report.geofenceOk = geo.ok;
-  report.distanceToBoundary = geo.distanceToBoundary;
   report.matchedSite = geo.matchedSite || null;
 
   // If not inside assigned site, check if physically located inside any registered site
@@ -251,30 +250,34 @@ export async function runPreAttendanceChecks({ employee, site, allSites = [], ac
     const allSitesGeo = verifyGeofence(latest.latitude, latest.longitude, allSites, latest.accuracy);
     if (allSitesGeo.ok && allSitesGeo.matchedSite) {
       report.matchedSite = allSitesGeo.matchedSite;
-      if (!isFieldEmployee) {
-        // Employee is within a recognized worksite perimeter
-        report.geofenceOk = true;
-        report.distanceToBoundary = 0;
-      }
     }
   }
 
-  if (!isFieldEmployee) {
+  if (isFieldEmployee) {
+    // Mobile Field Employees NEVER get Geofence Boundary Violation anomalies on Check-In or Check-Out
+    report.geofenceOk = true;
+    report.distanceToBoundary = 0;
+  } else {
+    report.geofenceOk = geo.ok || Boolean(report.matchedSite);
+    report.distanceToBoundary = report.geofenceOk ? 0 : geo.distanceToBoundary;
+
     if (!report.geofenceOk) {
       writeSecurityEvent({
         eventType: 'UNAUTHORIZED_LOCATION',
-        employee: { id: employee?.id, name: employee?.name, email: employee?.email, workType: employee?.workType || 'Fixed Site Employee' },
-        assignment: { siteId: site?.id, siteName: site?.name },
+        employee: {
+          ...employee,
+          id: employee?.id,
+          name: employee?.name,
+          email: employee?.email,
+          workType: employee?.workType || 'Fixed Site Employee',
+        },
+        assignment: { ...(assignment || {}), siteId: site?.id || null, siteName: site?.name || null },
         coords: { latitude: latest?.latitude, longitude: latest?.longitude, accuracy: latest?.accuracy },
         deviceInfo: { deviceId, ipAddress: ip },
         extra: { distance: geo.distanceToBoundary },
       });
       return fail('geofence', geo.reason, () => writeGeofenceEvent(report, 'violation'));
     }
-  } else {
-    // For Field Employees, working across field locations is authorized
-    report.geofenceOk = true;
-    report.distanceToBoundary = 0;
   }
 
   // 6. Consistency + speed

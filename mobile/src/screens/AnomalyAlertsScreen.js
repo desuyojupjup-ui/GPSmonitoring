@@ -23,6 +23,7 @@ import {
   db,
   collection,
   query,
+  where,
   onSnapshot,
   doc,
   updateDoc,
@@ -34,6 +35,7 @@ import {
 import {
   personalizeAnomalyDescription,
   personalizeAnomalyTitle,
+  isMobileFieldEmployee,
 } from '../utils/assignmentUtils';
 
 const GENERAL_PRESET_REASONS = [
@@ -138,10 +140,14 @@ export default function AnomalyAlertsScreen({ navigation, route, user: propUser 
 
   // ── Sync Employee Record & Work Type strictly for the currently logged-in user ──
   useEffect(() => {
-    const unsub = onSnapshot(collection(db, 'employees'), (snap) => {
+    const emailLower = (currentEmail || cleanAuthEmail || '').toLowerCase().trim();
+    const empQuery = emailLower && !emailLower.includes('admin@')
+      ? query(collection(db, 'employees'), where('email', '==', emailLower))
+      : collection(db, 'employees');
+
+    const unsub = onSnapshot(empQuery, (snap) => {
       if (snap.empty) return;
       const uid = (auth.currentUser?.uid || '').toLowerCase().trim();
-      const emailLower = (currentEmail || cleanAuthEmail || '').toLowerCase().trim();
       const explicitParamId = (route?.params?.employee?.id || route?.params?.user?.id || propUser?.id || '').toLowerCase().trim();
 
       // Find ONLY the exact document belonging to this employee (preventing any cross-employee overwrite)
@@ -164,8 +170,11 @@ export default function AnomalyAlertsScreen({ navigation, route, user: propUser 
     return () => unsub();
   }, [currentEmail, cleanAuthEmail, route?.params?.employee?.id, route?.params?.user?.id, propUser?.id]);
 
-  const empWorkType = (employeeRecord?.workType || employeeRecord?.employeeType || employeeRecord?.type || empParam?.workType || '').toString().toLowerCase();
-  const isFieldEmployee = empWorkType.includes('mobile') || empWorkType.includes('field');
+  const isFieldEmployee = isMobileFieldEmployee(
+    employeeRecord || empParam,
+    route?.params?.assignment || null,
+    route?.params?.assignedSitesList || null
+  );
 
   // Helper: detect outside geofence alerts
   const isOutsideGeofenceAlert = (item) => {

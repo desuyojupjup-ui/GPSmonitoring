@@ -45,7 +45,7 @@ import { runPreAttendanceChecks } from '../services/securityService';
 import { writeSecurityEvent } from '../services/securityLogger';
 import { getDeviceId } from '../services/deviceInfo';
 import { getPendingSyncCount, syncOfflineRecords, clearOfflineQueue } from '../services/offlineSyncService';
-import { isAssignmentDatePassed, isAssignmentActiveToday, resolveShift, getShiftScheduleDetails, getShiftEndInfo, isAssignmentForEmployee, deduplicateAssignments, isMobileFieldWithoutSite, checkEarlyCheckout, checkLateCheckout, checkLateCheckIn, isScheduledShiftEnded, isAttendanceRecordFlagged, calculateMonthlyAttendanceMetrics, hasActiveShiftSchedule, hasActiveSiteAssignment } from '../utils/assignmentUtils';
+import { isAssignmentDatePassed, isAssignmentActiveToday, resolveShift, getShiftScheduleDetails, getShiftEndInfo, isAssignmentForEmployee, deduplicateAssignments, isMobileFieldEmployee, isMobileFieldWithoutSite, checkEarlyCheckout, checkLateCheckout, checkLateCheckIn, isScheduledShiftEnded, isAttendanceRecordFlagged, calculateMonthlyAttendanceMetrics, hasActiveShiftSchedule, hasActiveSiteAssignment } from '../utils/assignmentUtils';
 import {
   startSession as schedulerStart,
   stopSession as schedulerStop,
@@ -487,8 +487,7 @@ export default function HomeScreen({ navigation, route, user: propUser }) {
             alertDesc.includes('outside the assigned geofence') ||
             alertDesc.includes('outside assigned site')
           );
-          const empWorkType = (employee?.workType || employee?.employeeType || '').toLowerCase();
-          const isFieldEmployee = empWorkType.includes('mobile') || empWorkType.includes('field');
+          const isFieldEmployee = isMobileFieldEmployee(employeeRef.current || employee, assignmentRef.current || assignment, assignedSitesList);
 
           if (isFieldEmployee && isGeofenceAlert) {
             return;
@@ -501,7 +500,7 @@ export default function HomeScreen({ navigation, route, user: propUser }) {
     }, (err) => console.warn('ai_analysis alert badge error:', err.message));
 
     return () => unsub();
-  }, [currentEmail, displayName, employee?.id]);
+  }, [currentEmail, displayName, employee?.id, employee?.workType, assignment?.id, assignedSitesList.length]);
 
   const handleOpenAnomalyAlerts = () => {
     if (currentEmail) {
@@ -509,7 +508,7 @@ export default function HomeScreen({ navigation, route, user: propUser }) {
       lastViewedAnomalyTimeRef.current = Date.now();
     }
     setUnresolvedAnomalyCount(0);
-    navigation.navigate('AnomalyAlerts', { employee, user: propUser });
+    navigation.navigate('AnomalyAlerts', { employee, assignment, assignedSitesList, user: propUser });
   };
 
   // 1. Fetch Employee Profile
@@ -1280,13 +1279,12 @@ export default function HomeScreen({ navigation, route, user: propUser }) {
       }
 
       // ── Anti-Spoofing & Security Checks Pipeline ──
-      // Checks: Root/Jailbreak, VPN/Proxy, Mock GPS, Accuracy, Geofence, Speed/Consistency
+      // Checks: Root/Jailbreak, VPN/Proxy, Mock GPS, Accuracy, Geofence (Fixed Site only), Speed/Consistency
       const sitesToCheck = assignedSitesList.length > 0 ? assignedSitesList.map(s => s.site) : site;
-      const checkResult = await runPreAttendanceChecks({ employee, site: sitesToCheck, allSites: sitesData, action: 'time_in' });
+      const checkResult = await runPreAttendanceChecks({ employee, assignment, site: sitesToCheck, allSites: sitesData, action: 'time_in' });
       if (!checkResult.passed) {
         if (checkResult.failedCheck === 'geofence') {
-          const empWorkType = (employee?.workType || employee?.employeeType || employee?.type || '').toString().toLowerCase();
-          const isFieldEmployee = empWorkType.includes('mobile') || empWorkType.includes('field');
+          const isFieldEmployee = isMobileFieldEmployee(employee, assignment, assignedSitesList);
 
           if (!isFieldEmployee) {
             const lat = checkResult.report?.latitude || 0;
@@ -1588,8 +1586,7 @@ export default function HomeScreen({ navigation, route, user: propUser }) {
 
       try {
         if (employee.id) {
-          const empWorkType = (employee?.workType || employee?.employeeType || employee?.type || '').toString().toLowerCase();
-          const isFixed = !empWorkType.includes('mobile') && !empWorkType.includes('field');
+          const isFixed = !isMobileFieldEmployee(employee, assignment, assignedSitesList);
           const finalStatus = isFixed ? 'Online' : 'Completed';
 
           await updateDoc(doc(db, 'employees', employee.id), {
@@ -1814,8 +1811,7 @@ export default function HomeScreen({ navigation, route, user: propUser }) {
   const shiftEndStatus = isScheduledShiftEnded(resolveShift(assignment, employee));
   const isShiftEndedNow = hasSchedule && shiftEndStatus.ended;
 
-  const empWorkType = (employee?.workType || employee?.employeeType || employee?.type || '').toString().toLowerCase();
-  const isFixed = !empWorkType.includes('mobile') && !empWorkType.includes('field');
+  const isFixed = !isMobileFieldEmployee(employee, assignment, assignedSitesList);
 
   let displayStatus = (isCheckedIn && !isCheckedOut)
     ? 'On Duty'
@@ -1906,7 +1902,7 @@ export default function HomeScreen({ navigation, route, user: propUser }) {
                 </View>
               )}
             </TouchableOpacity>
-            <TouchableOpacity style={styles.notifBtn} onPress={() => navigation.navigate('Notifications', { employee, user: propUser })}>
+            <TouchableOpacity style={styles.notifBtn} onPress={() => navigation.navigate('Notifications', { employee, assignment, assignedSitesList, user: propUser })}>
               <Ionicons name="notifications-outline" size={22} color="white" />
             </TouchableOpacity>
           </View>
@@ -2196,38 +2192,157 @@ export default function HomeScreen({ navigation, route, user: propUser }) {
             </View>
           </View>
 
-          {/* Location / Site Info Rows (Supports Multiple Assigned Locations) */}
+          {/* Location / Site Info Rows (Supports Multiple Assigned Locations + Mark Arrived / Mark Departure) */}
           {assignedSitesList && assignedSitesList.length > 0 ? (
-            <View style={{ marginBottom: 14, gap: 8 }}>
-              {assignedSitesList.map((siteItem, idx) => (
-                <TouchableOpacity
-                  key={siteItem.id || `home_site_${idx}`}
-                  style={[
-                    styles.siteInfoContainer,
-                    { marginBottom: 0 }
-                  ]}
-                  onPress={() => navigation.navigate('Map', { assignment: siteItem.assignment, site: siteItem.site })}
-                  activeOpacity={0.8}
-                >
-                  <Ionicons name="location-sharp" size={18} color="#4F46E5" />
-                  <View style={{ flex: 1, marginLeft: 8 }}>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                      <Text style={styles.siteName}>
-                        {siteItem.siteName}
-                      </Text>
-                      {assignedSitesList.length > 1 && (
-                        <View style={{ backgroundColor: '#EEF2FF', paddingHorizontal: 6, paddingVertical: 1, borderRadius: 6 }}>
-                          <Text style={{ fontSize: 9, fontWeight: '700', color: '#4F46E5' }}>Site {idx + 1}</Text>
+            <View style={{ marginBottom: 14, gap: 10 }}>
+              {assignedSitesList.map((siteItem, idx) => {
+                const siteKey = normalizeSiteKey(siteItem.siteName || siteItem.site?.name || siteItem.id);
+                const visitInfo = travelStatus?.siteVisits?.[siteKey] || null;
+                const visitState = visitInfo?.status || 'Pending'; // 'Pending' | 'Arrived' | 'Completed'
+                const isSiteBusy = siteActionLoading === siteKey;
+                const rowBg = visitState === 'Completed'
+                  ? '#F0FDF4'
+                  : visitState === 'Arrived'
+                    ? '#FFFBEB'
+                    : '#F9FAFB';
+                const rowBorder = visitState === 'Completed'
+                  ? '#BBF7D0'
+                  : visitState === 'Arrived'
+                    ? '#FDE68A'
+                    : '#F1F5F9';
+
+                return (
+                  <View
+                    key={siteItem.id || `home_site_${idx}`}
+                    style={{
+                      backgroundColor: rowBg,
+                      borderWidth: 1,
+                      borderColor: rowBorder,
+                      borderRadius: 12,
+                      padding: 10,
+                    }}
+                  >
+                    <TouchableOpacity
+                      style={{ flexDirection: 'row', alignItems: 'center' }}
+                      onPress={() => navigation.navigate('Map', { assignment: siteItem.assignment, site: siteItem.site })}
+                      activeOpacity={0.8}
+                    >
+                      <Ionicons
+                        name={visitState === 'Completed' ? 'checkmark-circle' : 'location-sharp'}
+                        size={18}
+                        color={visitState === 'Completed' ? '#16A34A' : (visitState === 'Arrived' ? '#D97706' : '#4F46E5')}
+                      />
+                      <View style={{ flex: 1, marginLeft: 8 }}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                          <Text style={styles.siteName}>
+                            {siteItem.siteName}
+                          </Text>
+                          {assignedSitesList.length > 1 && (
+                            <View style={{ backgroundColor: '#EEF2FF', paddingHorizontal: 6, paddingVertical: 1, borderRadius: 6 }}>
+                              <Text style={{ fontSize: 9, fontWeight: '700', color: '#4F46E5' }}>Site {idx + 1}</Text>
+                            </View>
+                          )}
+                          {isCheckedIn && !isCheckedOut && visitState === 'Arrived' && (
+                            <View style={{ backgroundColor: '#FEF3C7', paddingHorizontal: 6, paddingVertical: 1, borderRadius: 6 }}>
+                              <Text style={{ fontSize: 9, fontWeight: '700', color: '#B45309' }}>
+                                Arrived {formatTimeDisplay(visitInfo?.arrivedAt)}
+                              </Text>
+                            </View>
+                          )}
+                          {isCheckedIn && !isCheckedOut && visitState === 'Completed' && (
+                            <View style={{ backgroundColor: '#DCFCE7', paddingHorizontal: 6, paddingVertical: 1, borderRadius: 6 }}>
+                              <Text style={{ fontSize: 9, fontWeight: '700', color: '#15803D' }}>Visited</Text>
+                            </View>
+                          )}
                         </View>
-                      )}
-                    </View>
-                    <Text style={styles.siteAddress} numberOfLines={2}>
-                      {siteItem.address || 'GPS Live Monitoring Active • Tap to Navigate'}
-                    </Text>
+                        <Text style={styles.siteAddress} numberOfLines={2}>
+                          {siteItem.address || 'GPS Live Monitoring Active • Tap to Navigate'}
+                        </Text>
+                      </View>
+                      <Ionicons name="chevron-forward" size={16} color="#9CA3AF" />
+                    </TouchableOpacity>
+
+                    {/* Geofence-Validated Mark Arrived / Mark Departure Button inside top Status Card */}
+                    {isCheckedIn && !isCheckedOut && (
+                      <View style={{ marginTop: 9 }}>
+                        {visitState === 'Completed' ? (
+                          <View style={{
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            gap: 6,
+                            backgroundColor: '#DCFCE7',
+                            paddingVertical: 8,
+                            paddingHorizontal: 10,
+                            borderRadius: 10,
+                          }}>
+                            <Ionicons name="checkmark-circle" size={15} color="#15803D" />
+                            <Text style={{ fontSize: 12, fontWeight: '700', color: '#15803D' }}>
+                              Completed • {formatTimeDisplay(visitInfo?.arrivedAt)} – {formatTimeDisplay(visitInfo?.departedAt)}
+                            </Text>
+                          </View>
+                        ) : visitState === 'Arrived' ? (
+                          <TouchableOpacity
+                            style={{
+                              flexDirection: 'row',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              gap: 6,
+                              backgroundColor: '#D97706',
+                              paddingVertical: 9,
+                              paddingHorizontal: 12,
+                              borderRadius: 10,
+                              opacity: isSiteBusy ? 0.7 : 1,
+                            }}
+                            onPress={() => handleSiteVisitAction('depart', siteItem)}
+                            disabled={Boolean(siteActionLoading)}
+                            activeOpacity={0.85}
+                          >
+                            {isSiteBusy ? (
+                              <ActivityIndicator size="small" color="#FFFFFF" />
+                            ) : (
+                              <>
+                                <Ionicons name="exit-outline" size={16} color="#FFFFFF" />
+                                <Text style={{ color: '#FFFFFF', fontSize: 12.5, fontWeight: '800' }}>
+                                  Mark Departure
+                                </Text>
+                              </>
+                            )}
+                          </TouchableOpacity>
+                        ) : (
+                          <TouchableOpacity
+                            style={{
+                              flexDirection: 'row',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              gap: 6,
+                              backgroundColor: '#059669',
+                              paddingVertical: 9,
+                              paddingHorizontal: 12,
+                              borderRadius: 10,
+                              opacity: isSiteBusy ? 0.7 : 1,
+                            }}
+                            onPress={() => handleSiteVisitAction('arrive', siteItem)}
+                            disabled={Boolean(siteActionLoading)}
+                            activeOpacity={0.85}
+                          >
+                            {isSiteBusy ? (
+                              <ActivityIndicator size="small" color="#FFFFFF" />
+                            ) : (
+                              <>
+                                <Ionicons name="location" size={16} color="#FFFFFF" />
+                                <Text style={{ color: '#FFFFFF', fontSize: 12.5, fontWeight: '800' }}>
+                                  Mark Arrived
+                                </Text>
+                              </>
+                            )}
+                          </TouchableOpacity>
+                        )}
+                      </View>
+                    )}
                   </View>
-                  <Ionicons name="chevron-forward" size={16} color="#9CA3AF" />
-                </TouchableOpacity>
-              ))}
+                );
+              })}
             </View>
           ) : (
             <TouchableOpacity
@@ -2607,100 +2722,6 @@ export default function HomeScreen({ navigation, route, user: propUser }) {
                       </>
                     )}
                   </View>
-
-                  {/* Geofence-Verified Site Visit Action (Mark Arrived -> Mark Departure & Complete) */}
-                  {isCheckedIn && !isCheckedOut && (
-                    <View style={{ marginBottom: 10 }}>
-                      {visitState === 'Completed' ? (
-                        <View style={{
-                          flexDirection: 'row',
-                          alignItems: 'center',
-                          gap: 8,
-                          backgroundColor: '#ECFDF5',
-                          borderWidth: 1,
-                          borderColor: '#A7F3D0',
-                          borderRadius: 12,
-                          paddingVertical: 10,
-                          paddingHorizontal: 12,
-                        }}>
-                          <Ionicons name="checkmark-circle" size={20} color="#059669" />
-                          <View style={{ flex: 1 }}>
-                            <Text style={{ fontSize: 12.5, fontWeight: '800', color: '#065F46' }}>
-                              Site Visit Verified &amp; Completed
-                            </Text>
-                            <Text style={{ fontSize: 11, color: '#047857', marginTop: 2 }}>
-                              Arrived {formatTimeDisplay(visitInfo?.arrivedAt)} • Departed {formatTimeDisplay(visitInfo?.departedAt)}
-                              {visitInfo?.dwellMinutes != null ? ` (${visitInfo.dwellMinutes}m)` : ''}
-                            </Text>
-                          </View>
-                        </View>
-                      ) : visitState === 'Arrived' ? (
-                        <View style={{ gap: 6 }}>
-                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 2 }}>
-                            <Ionicons name="checkmark-circle-outline" size={14} color="#059669" />
-                            <Text style={{ fontSize: 11, fontWeight: '700', color: '#047857' }}>
-                              Arrived at {formatTimeDisplay(visitInfo?.arrivedAt)} (Geofence Verified)
-                            </Text>
-                          </View>
-                          <TouchableOpacity
-                            style={{
-                              flexDirection: 'row',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              gap: 8,
-                              backgroundColor: '#D97706',
-                              paddingVertical: 12,
-                              paddingHorizontal: 14,
-                              borderRadius: 12,
-                              opacity: isSiteBusy ? 0.7 : 1,
-                            }}
-                            onPress={() => handleSiteVisitAction('depart', siteItem)}
-                            disabled={Boolean(siteActionLoading)}
-                            activeOpacity={0.85}
-                          >
-                            {isSiteBusy ? (
-                              <ActivityIndicator size="small" color="#FFFFFF" />
-                            ) : (
-                              <>
-                                <Ionicons name="exit-outline" size={18} color="#FFFFFF" />
-                                <Text style={{ color: '#FFFFFF', fontSize: 13.5, fontWeight: '800' }}>
-                                  Mark Departure &amp; Complete
-                                </Text>
-                              </>
-                            )}
-                          </TouchableOpacity>
-                        </View>
-                      ) : (
-                        <TouchableOpacity
-                          style={{
-                            flexDirection: 'row',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            gap: 8,
-                            backgroundColor: '#059669',
-                            paddingVertical: 12,
-                            paddingHorizontal: 14,
-                            borderRadius: 12,
-                            opacity: isSiteBusy ? 0.7 : 1,
-                          }}
-                          onPress={() => handleSiteVisitAction('arrive', siteItem)}
-                          disabled={Boolean(siteActionLoading)}
-                          activeOpacity={0.85}
-                        >
-                          {isSiteBusy ? (
-                            <ActivityIndicator size="small" color="#FFFFFF" />
-                          ) : (
-                            <>
-                              <Ionicons name="location" size={18} color="#FFFFFF" />
-                              <Text style={{ color: '#FFFFFF', fontSize: 13.5, fontWeight: '800' }}>
-                                Mark Arrived (Verify Inside Geofence)
-                              </Text>
-                            </>
-                          )}
-                        </TouchableOpacity>
-                      )}
-                    </View>
-                  )}
 
                   <TouchableOpacity
                     style={styles.openMapNavBtn}

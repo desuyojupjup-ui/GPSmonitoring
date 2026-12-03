@@ -4,7 +4,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import * as Location from 'expo-location';
 import { auth, db, collection, query, where, onSnapshot, getDocs, ensureAuthenticatedSession, getCleanEmployeeEmail } from '../firebase';
-import { isAssignmentDatePassed, resolveShift, getShiftScheduleDetails, isAssignmentForEmployee, deduplicateAssignments } from '../utils/assignmentUtils';
+import { isAssignmentDatePassed, resolveShift, getShiftScheduleDetails, isAssignmentForEmployee, deduplicateAssignments, isMobileFieldEmployee } from '../utils/assignmentUtils';
 import travelMonitorService, { normalizeSiteKey } from '../services/travelMonitorService';
 import { promptEnableDeviceLocation } from '../components/LocationRequiredModal';
 
@@ -438,8 +438,7 @@ export default function TasksScreen({ navigation, route, user: propUser }) {
     );
   }
 
-  const empWorkType = (employee?.workType || employee?.employeeType || employee?.type || '').toString().toLowerCase();
-  const isFixed = !empWorkType.includes('mobile') && !empWorkType.includes('field');
+  const isFixed = !isMobileFieldEmployee(employee, assignments[0] || null, assignments);
 
   return (
     <View style={styles.container}>

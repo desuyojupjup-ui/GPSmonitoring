@@ -3,6 +3,7 @@ import { View, Text, StyleSheet, TouchableOpacity, ScrollView, ActivityIndicator
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { auth, db, collection, doc, updateDoc, onSnapshot, getCleanEmployeeEmail } from '../firebase';
+import { isMobileFieldEmployee } from '../utils/assignmentUtils';
 
 export default function NotificationsScreen({ navigation, route, user: propUser }) {
   const insets = useSafeAreaInsets();
@@ -14,6 +15,11 @@ export default function NotificationsScreen({ navigation, route, user: propUser 
   const employeeId = employee?.id || employee?.uid || '';
   const employeeName = (employee?.name || '').trim().toLowerCase();
   const companyId = employee?.companyId || 'company_default';
+  const isFieldEmp = isMobileFieldEmployee(
+    employee,
+    route?.params?.assignment || null,
+    route?.params?.assignedSitesList || null
+  );
 
   useEffect(() => {
     const unsub = onSnapshot(collection(db, 'notifications'), (snapshot) => {
@@ -24,6 +30,16 @@ export default function NotificationsScreen({ navigation, route, user: propUser 
         // Include broadcast notifications or notifications specifically for this employee
         const targetRole = String(n.targetRole || n.type || '').toLowerCase();
         if (targetRole === 'admin' || targetRole === 'admin_security_alert') return false;
+
+        // Geofence boundary violation notifications apply ONLY to Fixed Site Employees
+        if (isFieldEmp) {
+          const evType = String(n.eventType || n.notificationType || '').toUpperCase();
+          const txt = `${n.title || ''} ${n.message || ''}`.toLowerCase();
+          if (evType === 'UNAUTHORIZED_LOCATION' || txt.includes('geofence') || txt.includes('outside the assigned geofence')) {
+            return false;
+          }
+        }
+
         if (n.target === 'All Employees' || n.type === 'broadcast') return true;
 
         const nEmpId = String(n.employeeId || '').trim();
@@ -47,7 +63,7 @@ export default function NotificationsScreen({ navigation, route, user: propUser 
     }, () => setLoading(false));
 
     return () => unsub();
-  }, [employeeId, employeeName, currentEmail, companyId]);
+  }, [employeeId, employeeName, currentEmail, companyId, isFieldEmp]);
 
   const markAsRead = async (notif) => {
     if (notif.read || notif.status === 'Read') return;

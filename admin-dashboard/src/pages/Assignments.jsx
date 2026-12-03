@@ -1378,6 +1378,8 @@ export default function Assignments() {
       // Sync site assignment directly to matching employee profile in Firestore
       if (empToUpdate?.id) {
         const empUpdateData = {
+          workType: 'Mobile Field Employee',
+          geofenceStatus: null,
           assignedSite: siteName,
           assignedSiteId: siteId,
           assignedSites: assignedSitesList,

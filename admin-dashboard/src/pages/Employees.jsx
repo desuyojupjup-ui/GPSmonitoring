@@ -306,7 +306,7 @@ export default function Employees() {
   const fixedCount  = employees.filter(e => e.workType === 'Fixed Site Employee').length;
   const mobileCount = employees.filter(e => e.workType === 'Mobile Field Employee').length;
   const unassignedCount = employees.filter(e => !e.workType).length;
-  const outsideCount= employees.filter(e => e.geofenceStatus === 'Outside Assigned Site').length;
+  const outsideCount= employees.filter(e => e.workType === 'Fixed Site Employee' && e.geofenceStatus === 'Outside Assigned Site').length;
   const inTransitCount = employees.filter(e => e.status === 'In Transit' && e.workType === 'Mobile Field Employee').length;
 
   const totalEmployees = employees.length || 1;
@@ -336,13 +336,15 @@ export default function Employees() {
     { name: 'Offline', count: employees.filter(e => getStatus(e) === 'Offline').length, fill: '#94A3B8' },
   ];
 
-  // Chart 3: Geofence Compliance Data
-  const insideGeofenceCount = employees.filter(e => e.geofenceStatus === 'Inside Assigned Site' || e.geofenceStatus === 'Inside Site' || !e.geofenceStatus).length;
-  const outsideGeofenceCount = employees.filter(e => e.geofenceStatus === 'Outside Assigned Site' || e.geofenceStatus === 'Outside Site').length;
+  // Chart 3: Geofence Compliance Data (Fixed Site Employees only)
+  const fixedEmployeesList = employees.filter(e => e.workType === 'Fixed Site Employee');
+  const fixedTotal = fixedEmployeesList.length || 1;
+  const insideGeofenceCount = fixedEmployeesList.filter(e => e.geofenceStatus === 'Inside Assigned Site' || e.geofenceStatus === 'Inside Site' || !e.geofenceStatus).length;
+  const outsideGeofenceCount = fixedEmployeesList.filter(e => e.geofenceStatus === 'Outside Assigned Site' || e.geofenceStatus === 'Outside Site').length;
 
   const geofenceChartData = [
-    { name: 'Inside Site', value: insideGeofenceCount, color: '#10B981', pct: ((insideGeofenceCount / totalEmployees) * 100).toFixed(0) },
-    { name: 'Outside Site', value: outsideGeofenceCount, color: '#EF4444', pct: ((outsideGeofenceCount / totalEmployees) * 100).toFixed(0) },
+    { name: 'Inside Site', value: insideGeofenceCount, color: '#10B981', pct: fixedEmployeesList.length ? ((insideGeofenceCount / fixedTotal) * 100).toFixed(0) : '0' },
+    { name: 'Outside Site', value: outsideGeofenceCount, color: '#EF4444', pct: fixedEmployeesList.length ? ((outsideGeofenceCount / fixedTotal) * 100).toFixed(0) : '0' },
   ];
 
   const filtered = employees.filter(emp => {

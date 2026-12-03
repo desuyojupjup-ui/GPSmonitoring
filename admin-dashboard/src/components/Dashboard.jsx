@@ -1865,8 +1865,12 @@ export default function Dashboard() {
   const inTransitCount = employees.filter(e => resolveEmployeeStatus(e) === 'In Transit').length;
   const completedAssignments = assignments.filter(a => resolveAssignmentStatus(a, attendance) === 'Completed').length;
   
-  // Geofence violations should only count online/active employees
-  const outsideEmployees = employees.filter(e => isEmployeeOnline(e) && e.geofenceStatus === 'Outside Assigned Site');
+  // Geofence violations apply ONLY to online/active Fixed Site Employees (never Mobile Field Employees)
+  const outsideEmployees = employees.filter(e => {
+    const wt = `${e.workType || ''} ${e.employeeType || ''}`.toLowerCase();
+    if (wt.includes('mobile') || wt.includes('field')) return false;
+    return isEmployeeOnline(e) && e.geofenceStatus === 'Outside Assigned Site';
+  });
   const outsideCount = outsideEmployees.length;
   const geofenceViolations = outsideCount;
 

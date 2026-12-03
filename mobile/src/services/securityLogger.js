@@ -9,7 +9,7 @@ import { SECURITY } from './securityConfig';
 import { getSeverityForEventType, describeEvent } from './securityRiskScorer';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { queueOfflineRecord } from './offlineSyncService';
-import { hasActiveShiftSchedule } from '../utils/assignmentUtils';
+import { hasActiveShiftSchedule, isMobileFieldEmployee } from '../utils/assignmentUtils';
 
 const C = SECURITY.COLLECTIONS;
 
@@ -109,21 +109,30 @@ export async function writeSecurityEvent(params) {
     extra = {},
   } = params;
 
-  // 1. Shift Schedule Enforcement: Only alert anomaly if the employee has an active scheduled shift
-  // (Prevents unnecessary data storage & false alerts when employee has no scheduled shift)
-  let hasSchedule = hasActiveShiftSchedule(assignment, employee);
-  let resolvedCompanyId = employee?.companyId || assignment?.companyId || null;
-  if ((!hasSchedule || !resolvedCompanyId) && employee?.id) {
+  // 1. Shift Schedule Enforcement & Authoritative Employee Profile Lookup
+  let resolvedEmployee = { ...(employee || {}) };
+  let hasSchedule = hasActiveShiftSchedule(assignment, resolvedEmployee);
+  let resolvedCompanyId = resolvedEmployee?.companyId || assignment?.companyId || null;
+  const isGeofenceEvent = eventType === 'UNAUTHORIZED_LOCATION' || (typeof eventType === 'string' && eventType.includes('GEOFENCE'));
+  const needsEmpLookup = (!hasSchedule || !resolvedCompanyId || (isGeofenceEvent && !resolvedEmployee?.workType)) && resolvedEmployee?.id;
+  if (needsEmpLookup) {
     try {
-      const snap = await getDoc(doc(db, 'employees', employee.id)).catch(() => null);
+      const snap = await getDoc(doc(db, 'employees', resolvedEmployee.id)).catch(() => null);
       if (snap && snap.exists()) {
         const d = snap.data();
+        resolvedEmployee = { ...d, ...resolvedEmployee, workType: d.workType || resolvedEmployee.workType };
         if (!resolvedCompanyId && d.companyId) resolvedCompanyId = d.companyId;
-        if (!hasSchedule) hasSchedule = hasActiveShiftSchedule(assignment, { ...employee, ...d });
+        if (!hasSchedule) hasSchedule = hasActiveShiftSchedule(assignment, resolvedEmployee);
       }
     } catch (_) {}
   }
   const companyId = resolvedCompanyId || 'company_default';
+
+  // Outside assigned geofence anomalies apply STRICTLY to Fixed Site Employees — NEVER Mobile Field Employees
+  if (isGeofenceEvent && isMobileFieldEmployee(resolvedEmployee, assignment)) {
+    console.log(`[securityLogger] Suppressed ${eventType} geofence anomaly for Mobile Field Employee: ${resolvedEmployee.name || resolvedEmployee.id}`);
+    return null;
+  }
 
   const bypassScheduleGate = (
     eventType === 'OVERTIME_SHIFT_EXCEEDED' ||
@@ -146,10 +155,8 @@ export async function writeSecurityEvent(params) {
   }
 
   // Outside assigned geofence anomalies apply ONLY to Fixed Site Employees, NOT Field Employees
-  const empWorkType = (employee.workType || employee.employeeType || employee.type || '').toString().toLowerCase();
-  const isFieldEmp = empWorkType.includes('mobile') || empWorkType.includes('field');
-  if (isFieldEmp && (eventType === 'UNAUTHORIZED_LOCATION' || (eventType && eventType.includes('GEOFENCE')))) {
-    console.log(`[securityLogger] Suppressed geofence anomaly for field employee: ${employee.name || employee.id}`);
+  if (isGeofenceEvent && isMobileFieldEmployee(resolvedEmployee, assignment)) {
+    console.log(`[securityLogger] Suppressed geofence anomaly for field employee: ${resolvedEmployee.name || resolvedEmployee.id}`);
     return null;
   }
 
