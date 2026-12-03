@@ -31,6 +31,8 @@ import {
   ensureAuthenticatedSession,
   getCleanEmployeeEmail,
   subscribeToCompanyBranding,
+  setMobileCompanyScope,
+  syncEmployeeUserProfile,
 } from '../firebase';
 
 import FacialVerificationModal from '../components/FacialVerificationModal';
@@ -513,7 +515,12 @@ export default function HomeScreen({ navigation, route, user: propUser }) {
       setLoading(false);
     }, 1200);
 
-    const unsubEmp = onSnapshot(collection(db, 'employees'), (empSnap) => {
+    const normalizedEmail = (currentEmail || '').trim().toLowerCase();
+    const empQuery = normalizedEmail && !normalizedEmail.includes('admin@')
+      ? query(collection(db, 'employees'), where('email', '==', normalizedEmail))
+      : collection(db, 'employees');
+
+    const unsubEmp = onSnapshot(empQuery, (empSnap) => {
       let empData = null;
 
       const authUid = (auth.currentUser?.uid || '').trim().toLowerCase();
@@ -559,6 +566,10 @@ export default function HomeScreen({ navigation, route, user: propUser }) {
         // Do NOT fall back to docs[0] — that would show another employee's assignments.
         if (matchingDoc) {
           empData = { id: matchingDoc.id, ...matchingDoc.data() };
+          if (empData.companyId) {
+            setMobileCompanyScope(empData.companyId);
+          }
+          syncEmployeeUserProfile(empData).catch(() => {});
         }
       }
 

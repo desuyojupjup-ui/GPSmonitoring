@@ -15,6 +15,7 @@ import * as ImagePicker from 'expo-image-picker';
 import * as Location from 'expo-location';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
+  auth,
   db,
   collection,
   addDoc,
@@ -23,6 +24,7 @@ import {
   onSnapshot,
   serverTimestamp,
   ensureAuthenticatedSession,
+  syncEmployeeUserProfile,
 } from '../firebase';
 import { queueOfflineRecord } from '../services/offlineSyncService';
 import { markPromptAnswered } from '../services/verificationScheduler';
@@ -199,7 +201,7 @@ export default function FacialVerificationModal({
       const captureRes = await ImagePicker.launchCameraAsync({
         allowsEditing: true,
         aspect: [1, 1],
-        quality: 0.35, // Compressed to stay safely under Firestore's 1MB document limit
+        quality: 0.25, // Compressed to stay well under Firestore's 1MB document limit
         cameraType: ImagePicker.CameraType.front,
         base64: true,
       });
@@ -230,6 +232,9 @@ export default function FacialVerificationModal({
       const companyId = emp.companyId || assignment?.companyId || 'company_default';
 
       await ensureAuthenticatedSession();
+      // Always ensure user_profiles/{uid} is synced before writing to employees / facial_verifications
+      const syncedAuthUser = await syncEmployeeUserProfile({ ...emp, companyId }).catch(() => auth?.currentUser || null);
+      const activeAuthUid = syncedAuthUser?.uid || auth?.currentUser?.uid || null;
 
       // ── MODE 1: FIRST-TIME FACE REGISTRATION (Requirement 8) ──────────────
       if (activeMode === 'register') {
@@ -241,22 +246,35 @@ export default function FacialVerificationModal({
         }
 
         const regTimestamp = new Date().toISOString();
-        await updateDoc(doc(db, 'employees', emp.id), {
+        const faceUpdatePayload = {
           faceRegistered: true,
           faceReferencePhoto: photoData,
           faceReferenceSignature: liveSig,
           faceRegisteredAt: regTimestamp,
           faceUpdatedAt: serverTimestamp(),
-          photoUrl: photoData,
-          imageRef: photoData,
-        });
+          ...(activeAuthUid && !((syncedAuthUser?.email || '').toLowerCase().includes('admin@')) ? { uid: activeAuthUid } : {}),
+        };
+
+        try {
+          await updateDoc(doc(db, 'employees', emp.id), faceUpdatePayload);
+        } catch (regErr) {
+          const isPermErr = regErr?.code === 'permission-denied' || String(regErr?.message || '').toLowerCase().includes('insufficient permissions');
+          if (isPermErr) {
+            // Re-sync user_profiles/{uid} once and retry
+            await syncEmployeeUserProfile({ ...emp, companyId }).catch(() => {});
+            await updateDoc(doc(db, 'employees', emp.id), faceUpdatePayload);
+          } else {
+            throw regErr;
+          }
+        }
 
         await addDoc(collection(db, 'ActivityLogs'), {
           companyId,
           employee_id: emp.id,
           employeeId: emp.id,
+          employeeUid: activeAuthUid,
           employeeName: emp.name || 'Employee',
-          employeeEmail: emp.email || '',
+          employeeEmail: (emp.email || '').trim().toLowerCase(),
           action: 'Registered Face Reference',
           type: 'Face Registration',
           status: 'Normal',
@@ -324,21 +342,21 @@ export default function FacialVerificationModal({
       setResult(finalStatus);
       setStatusMessage(comparison.reason);
 
+      const effectiveCompanyId = verificationRequest?.companyId || companyId;
       const recordPayload = {
-        companyId,
+        companyId: effectiveCompanyId,
         verificationId: vid,
         verificationRequestId: verificationRequest?.verificationRequestId || verificationRequest?.id || vid,
         employeeId: emp.id || null,
+        employeeDocId: emp.id || null,
+        employeeUid: activeAuthUid,
         employeeName: emp.name || 'Employee',
-        employeeEmail: emp.email || '',
+        employeeEmail: (emp.email || '').trim().toLowerCase(),
         employeeType: emp.workType || emp.employeeType || emp.type || 'Employee',
         assignmentId: assignment?.id || emp.assignmentId || null,
         siteId: assignment?.siteId || emp.assignedSiteId || null,
         siteName: assignment?.siteName || assignment?.site || emp.assignedSite || 'Assigned Worksite',
         capturedImageUrl: photoData,
-        imageRef: photoData,
-        selfieUrl: photoData,
-        photo: photoData,
         verificationResult: finalStatus,
         confidenceScore: comparison.confidenceScore,
         status: finalStatus,
@@ -521,11 +539,16 @@ export default function FacialVerificationModal({
         onVerified(recordPayload);
       }
     } catch (error) {
-      console.error('[FacialVerificationModal] capture error:', error);
+      const isPermErr = error?.code === 'permission-denied' || String(error?.message || '').toLowerCase().includes('insufficient permissions');
+      console.warn('[FacialVerificationModal] capture notice:', error?.code || error?.message);
       setStage('result');
       setResult('Error');
       setConfidenceScore(0);
-      setStatusMessage(error?.message || 'An error occurred during facial capture.');
+      setStatusMessage(
+        isPermErr
+          ? 'Could not save face data due to Firestore permissions. Please sign out and sign back in, or ensure the latest Firestore security rules are published.'
+          : (error?.message || 'An error occurred during facial capture.')
+      );
     }
   }, [activeMode, employee, assignment, localFaceRef, verificationRequest, triggerType, attendanceId, retryCount, onVerified, onFaceRegistered]);
 

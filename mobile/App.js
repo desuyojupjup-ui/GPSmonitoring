@@ -9,7 +9,23 @@ import * as SplashScreen from 'expo-splash-screen';
 
 SplashScreen.preventAutoHideAsync().catch(() => {});
 
-import { auth, onAuthStateChanged, signOut, loadUserSession, saveUserSession, subscribeToLogout, performGlobalLogout, getCachedCompanyBranding } from './src/firebase';
+import {
+  auth,
+  db,
+  collection,
+  query,
+  where,
+  getDocs,
+  onAuthStateChanged,
+  signOut,
+  loadUserSession,
+  saveUserSession,
+  setMobileCompanyScope,
+  syncEmployeeUserProfile,
+  subscribeToLogout,
+  performGlobalLogout,
+  getCachedCompanyBranding,
+} from './src/firebase';
 import LoginScreen from './src/screens/LoginScreen';
 import HomeScreen from './src/screens/HomeScreen';
 import MapScreen from './src/screens/MapScreen';
@@ -106,26 +122,57 @@ export default function App() {
     // First restore our own AsyncStorage session so the splash screen
     // can show the cached user while Firebase catches up.
     loadUserSession().then((cachedUser) => {
-      if (cachedUser) {
-        const cached = typeof cachedUser === 'object' ? cachedUser : null;
-        if (cached?.email && !cached.email.toLowerCase().includes('admin@')) {
-          setUser(cached);
-          presenceService.startPresence(cached);
-        }
+      const cached = (cachedUser && typeof cachedUser === 'object') ? cachedUser : null;
+      if (cached?.email && !cached.email.toLowerCase().includes('admin@')) {
+        if (cached.companyId) setMobileCompanyScope(cached.companyId);
+        setUser(cached);
+        presenceService.startPresence(cached, cached.id || null, 'Online');
       }
 
-      unsubscribe = onAuthStateChanged(auth, (authUser) => {
+      unsubscribe = onAuthStateChanged(auth, async (authUser) => {
         clearTimeout(safetyTimer);
         authInitialized.current = true;
         // CRITICAL: We only adopt authUser if it is a real employee and NOT the internal admin gateway account
         if (authUser && !authUser.email?.toLowerCase().includes('admin@')) {
-          const userData = {
-            email: authUser.email,
-            name: authUser.displayName || authUser.email.split('@')[0],
-          };
-          saveUserSession(userData); // persist so next cold start restores immediately
-          setUser(userData);
-          presenceService.startPresence(userData);
+          const authEmail = authUser.email.trim().toLowerCase();
+          const sameCached = cached && (cached.email || '').trim().toLowerCase() === authEmail;
+
+          // Preserve cached id, companyId, companyName & profile fields instead of wiping them on cold start!
+          let resolvedUser = sameCached
+            ? {
+                ...cached,
+                email: authEmail,
+                name: cached.name || authUser.displayName || authEmail.split('@')[0],
+              }
+            : {
+                email: authEmail,
+                name: authUser.displayName || authEmail.split('@')[0],
+              };
+
+          // If id or companyId is still missing, resolve directly by email (matches Firestore security rules across all companies)
+          if (!resolvedUser.id || !resolvedUser.companyId) {
+            try {
+              const snap = await getDocs(query(collection(db, 'employees'), where('email', '==', authEmail)));
+              if (snap && !snap.empty) {
+                const docSnap = snap.docs[0];
+                resolvedUser = {
+                  ...docSnap.data(),
+                  ...resolvedUser,
+                  id: docSnap.id,
+                  companyId: docSnap.data()?.companyId || resolvedUser.companyId || 'company_default',
+                  companyName: docSnap.data()?.companyName || resolvedUser.companyName || '',
+                };
+              }
+            } catch (_) {}
+          }
+
+          if (resolvedUser.companyId) {
+            setMobileCompanyScope(resolvedUser.companyId);
+          }
+          await saveUserSession(resolvedUser);
+          syncEmployeeUserProfile(resolvedUser).catch(() => {});
+          setUser(resolvedUser);
+          presenceService.startPresence(resolvedUser, resolvedUser.id || null, 'Online');
         }
         // NOTE: We do NOT clear saveUserSession(null) here when authUser is null!
         // Employees created by admin in Firestore or offline sessions will have authUser=null.
@@ -161,9 +208,10 @@ export default function App() {
       companyId: extra?.companyId || 'company_default',
       companyName: extra?.companyName || '',
     };
+    if (userData.companyId) setMobileCompanyScope(userData.companyId);
     saveUserSession(userData); // ← persist so session survives app close/reopen
     setUser(userData);
-    presenceService.startPresence(userData);
+    presenceService.startPresence(userData, userData.id || null, 'Online');
   };
 
   const handleLogout = async () => {

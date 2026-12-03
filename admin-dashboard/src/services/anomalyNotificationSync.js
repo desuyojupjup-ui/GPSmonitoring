@@ -263,9 +263,10 @@ export function startAnomalyNotificationSync(onNewAlert, activeCompanyId = 'ALL'
           const isActivelyOnDuty = (rawStatus === 'On Duty' || rawStatus === 'On Site') && emp.isOnline !== false;
           if (!isActivelyOnDuty) return;
 
-          // Ensure GPS heartbeat is fresh (within last 2 minutes)
-          const lastActiveMs = toMillis(emp.lastActive || emp.lastHeartbeat || emp.lastLocationUpdate);
-          if (Date.now() - lastActiveMs > 120000) return;
+          // Ensure GPS heartbeat is fresh (within last 3 minutes, tolerating small phone/PC clock skew)
+          const lastActiveMs = toMillis(emp.lastHeartbeatAt || emp.lastHeartbeat || emp.lastActive || emp.lastLocationUpdate);
+          const hbDiff = Date.now() - lastActiveMs;
+          if (hbDiff > 180000 || hbDiff < -300000) return;
 
           const shiftStrRaw = (emp.shift || emp.scheduledShift || emp.shiftTime || '').toString().trim();
           const shiftStr = shiftStrRaw.toLowerCase();

@@ -6,7 +6,8 @@ import { db, collection, onSnapshot, addDoc, updateDoc, deleteDoc, doc, query, g
 import { showToast, showConfirmDelete } from '../utils/toast';
 import { useCompany, DEFAULT_COMPANY_ID } from '../utils/companyContext';
 import { ResponsiveContainer, PieChart, Pie, Cell, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid } from 'recharts';
-import { hasEmployeeCheckedOut, hasActiveSiteAssignment, hasActiveShiftSchedule, resolveEmployeeWorkType } from '../utils/statusUtils';
+import { isEmployeeOnline, observeEmployeeHeartbeats, hasEmployeeCheckedOut, hasActiveSiteAssignment, hasActiveShiftSchedule, resolveEmployeeWorkType } from '../utils/statusUtils';
+export { isEmployeeOnline };
 
 const CustomPieTooltip = ({ active, payload }) => {
   if (active && payload && payload.length) {
@@ -87,38 +88,6 @@ const STATUS_STYLE = {
   'In Transit': { background: '#FEF3C7', color: '#92400E', dot: '#F59E0B' },
   'Offline':    { background: '#F3F4F6', color: '#374151', dot: '#9CA3AF' },
 };
-
-// Real-time Presence Evaluation (Active when heartbeat is fresh within 120s)
-export function isEmployeeOnline(emp, customNow) {
-  if (!emp) return false;
-  if (emp.isOnline === false) return false;
-  if ((emp.status || '').toString().trim().toLowerCase() === 'offline') return false;
-
-  const now = (typeof customNow === 'number' && customNow > 1000000000000) ? customNow : Date.now();
-
-  const rawTime = emp.lastActive || emp.lastHeartbeat || emp.lastSeen || emp.lastLocationUpdate || emp.updatedAt;
-  if (rawTime) {
-    const ts = typeof rawTime === 'number'
-      ? rawTime
-      : (rawTime?.toDate ? rawTime.toDate().getTime() : new Date(rawTime).getTime());
-    if (ts && !isNaN(ts)) {
-      const diff = now - ts;
-      return diff >= 0 && diff <= 120000; // 2 minutes active window
-    }
-  }
-
-  if (emp.lastLogin) {
-    const loginTs = typeof emp.lastLogin === 'number'
-      ? emp.lastLogin
-      : (emp.lastLogin?.toDate ? emp.lastLogin.toDate().getTime() : new Date(emp.lastLogin).getTime());
-    if (loginTs && !isNaN(loginTs)) {
-      const diff = now - loginTs;
-      return diff >= 0 && diff <= 120000;
-    }
-  }
-
-  return false;
-}
 
 export function getEmployeeStatus(emp, customNow, assignments = []) {
   const now = (typeof customNow === 'number' && customNow > 1000000000000) ? customNow : Date.now();
@@ -304,7 +273,9 @@ export default function Employees() {
             }
           }
         });
-        setRawEmployees(Array.from(empByEmail.values()));
+        const deduped = Array.from(empByEmail.values());
+        observeEmployeeHeartbeats(deduped);
+        setRawEmployees(deduped);
         setLoading(false);
       }, (err) => {
         console.warn('Firestore subscription error:', err);

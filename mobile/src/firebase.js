@@ -154,6 +154,67 @@ export const performGlobalLogout = async () => {
   } catch (_) {}
 };
 
+/**
+ * Ensures the signed-in mobile employee has an up-to-date `user_profiles/{uid}` document
+ * matching their exact companyId, employeeId, and lowercase email so Firestore Security Rules
+ * allow self-updates (face registration, presence) and facial verification submissions.
+ */
+export const syncEmployeeUserProfile = async (emp = null) => {
+  if (!isRealFirebaseConfigured || !db || !auth) return null;
+  const target = emp || currentAuthUser || {};
+  const cleanEmail = getCleanEmployeeEmail(target, currentAuthUser);
+  const companyId = target.companyId || currentAuthUser?.companyId || _activeMobileCompanyId || 'company_default';
+  const empDocId = target.id || currentAuthUser?.id || target.uid || null;
+
+  let authUser = await ensureAuthenticatedSession();
+
+  // If currently on fallback gateway session (admin@) and we have employee credentials,
+  // upgrade to the employee's own Firebase Auth UID so security rules bind to their exact identity.
+  const currentEmail = (authUser?.email || '').trim().toLowerCase();
+  if (cleanEmail && (!authUser || !currentEmail || currentEmail.includes('admin@'))) {
+    const pwd = typeof target.password === 'string' && target.password.trim().length >= 6
+      ? target.password.trim()
+      : (typeof currentAuthUser?.password === 'string' && currentAuthUser.password.trim().length >= 6
+          ? currentAuthUser.password.trim()
+          : null);
+    if (pwd) {
+      try {
+        const signed = await signInWithEmailAndPassword(auth, cleanEmail, pwd);
+        if (signed?.user) authUser = signed.user;
+      } catch (_) {
+        try {
+          const created = await createUserWithEmailAndPassword(auth, cleanEmail, pwd);
+          if (created?.user) authUser = created.user;
+        } catch (__) {}
+      }
+    }
+  }
+
+  const finalEmail = (authUser?.email || '').trim().toLowerCase();
+  if (authUser?.uid && finalEmail && !finalEmail.includes('admin@')) {
+    try {
+      await realSetDoc(
+        realDoc(db, 'user_profiles', authUser.uid),
+        {
+          uid: authUser.uid,
+          role: 'Employee',
+          companyId,
+          employeeId: empDocId || authUser.uid,
+          email: cleanEmail || finalEmail,
+          name: target.name || currentAuthUser?.name || (cleanEmail || finalEmail).split('@')[0],
+          status: 'Active',
+          updatedAt: Date.now(),
+        },
+        { merge: true }
+      );
+      return authUser;
+    } catch (err) {
+      console.warn('[Firebase] syncEmployeeUserProfile notice:', err?.code || err?.message);
+    }
+  }
+  return authUser || null;
+};
+
 export const loadUserSession = async () => {
   try {
     const saved = await AsyncStorage.getItem('@geostride_user_session');
@@ -163,23 +224,7 @@ export const loadUserSession = async () => {
         currentAuthUser = parsed;
         _activeMobileCompanyId = parsed.companyId || 'company_default';
         // Auto-sync user_profiles/{uid} on session restore so Firestore rules recognize the employee's companyId
-        ensureAuthenticatedSession()
-          .then((authUser) => {
-            const authEmail = (authUser?.email || '').toLowerCase();
-            if (authUser?.uid && authEmail && !authEmail.includes('admin@')) {
-              realSetDoc(realDoc(db, 'user_profiles', authUser.uid), {
-                uid: authUser.uid,
-                role: 'Employee',
-                companyId: _activeMobileCompanyId,
-                employeeId: parsed.id || parsed.uid || authUser.uid,
-                email: parsed.email.toLowerCase(),
-                name: parsed.name || parsed.email.split('@')[0],
-                status: 'Active',
-                updatedAt: Date.now(),
-              }, { merge: true }).catch(() => {});
-            }
-          })
-          .catch(() => {});
+        syncEmployeeUserProfile(parsed).catch(() => {});
         authListeners.forEach((cb) => {
           try { cb(currentAuthUser); } catch (_) {}
         });

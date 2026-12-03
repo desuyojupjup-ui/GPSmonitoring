@@ -1,4 +1,5 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
+import { observeEmployeeHeartbeats } from './utils/statusUtils';
 import {
   getAuth,
   signInWithEmailAndPassword as realSignInWithEmailAndPassword,
@@ -861,10 +862,21 @@ export const onSnapshot = (_q, _success, _error) => {
   let activeUnsub = () => {};
   let cancelled = false;
 
+  const isEmployeesQuery =
+    (_q?.type === 'collection' && (_q.id === 'employees' || _q.id === 'Employees')) ||
+    (_q?.type === 'query' && _queryMetaMap.has(_q) && (_queryMetaMap.get(_q)?.colId === 'employees' || _queryMetaMap.get(_q)?.colId === 'Employees'));
+
   const attach = () => {
     if (cancelled) return;
     const effectiveQuery = scopeQueryForTenant(_q);
-    activeUnsub = realOnSnapshot(effectiveQuery, _success, (err) => {
+    activeUnsub = realOnSnapshot(effectiveQuery, (snap) => {
+      if (isEmployeesQuery && snap?.docs) {
+        try {
+          observeEmployeeHeartbeats(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+        } catch (_) {}
+      }
+      if (typeof _success === 'function') _success(snap);
+    }, (err) => {
       console.error('[Firestore onSnapshot] Error:', err?.code, err?.message);
       if (typeof _error === 'function') _error(err);
     });

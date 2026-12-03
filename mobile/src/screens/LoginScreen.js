@@ -26,6 +26,7 @@ import {
   doc,
   updateDoc,
   setDoc,
+  serverTimestamp,
   signInWithEmailAndPassword, 
   createUserWithEmailAndPassword,
   saveUserSession,
@@ -264,12 +265,15 @@ export default function LoginScreen({ navigation, route, onLogin: propOnLogin })
 
       if (empData.id) {
         try {
+          const nowMs = Date.now();
           await updateDoc(doc(db, 'employees', empData.id), {
             status: 'Online',
             isOnline: true,
-            companyId,
-            lastLogin: new Date().toISOString(),
-            lastActive: Date.now()
+            lastLogin: new Date(nowMs).toISOString(),
+            lastActive: nowMs,
+            lastHeartbeat: nowMs,
+            lastHeartbeatAt: serverTimestamp(),
+            lastSeen: new Date(nowMs).toISOString(),
           });
         } catch (err) {
           console.warn('Set online status upon login warning:', err);

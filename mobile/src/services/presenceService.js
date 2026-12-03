@@ -8,7 +8,19 @@
 import { AppState } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Location from 'expo-location';
-import { db, doc, updateDoc, collection, getDocs, ensureAuthenticatedSession } from '../firebase';
+import {
+  db,
+  doc,
+  updateDoc,
+  collection,
+  query,
+  where,
+  getDocs,
+  serverTimestamp,
+  ensureAuthenticatedSession,
+  syncEmployeeUserProfile,
+  setMobileCompanyScope,
+} from '../firebase';
 import locationLogService from './locationLogService';
 
 class PresenceService {
@@ -34,8 +46,8 @@ class PresenceService {
     }
   }
 
-  async resolveEmployeeId(user) {
-    if (this.currentEmployeeId && !String(this.currentEmployeeId).startsWith('emp_current')) {
+  async resolveEmployeeId(user, forceRefresh = false) {
+    if (!forceRefresh && this.currentEmployeeId && !String(this.currentEmployeeId).startsWith('emp_current')) {
       return this.currentEmployeeId;
     }
 
@@ -46,13 +58,41 @@ class PresenceService {
       await ensureAuthenticatedSession();
     } catch (_) {}
 
+    // 1. Direct email query first (works across ANY companyId without needing _activeMobileCompanyId first)
+    if (email && !email.includes('admin@')) {
+      try {
+        const emailSnap = await getDocs(query(collection(db, 'employees'), where('email', '==', email)));
+        if (emailSnap && !emailSnap.empty) {
+          const matchDoc = emailSnap.docs[0];
+          const matchData = matchDoc.data() || {};
+          this.currentEmployeeId = matchDoc.id;
+          const resolvedCompanyId = matchData.companyId || targetUser?.companyId || 'company_default';
+          setMobileCompanyScope(resolvedCompanyId);
+          this.currentUser = {
+            ...(targetUser || {}),
+            ...matchData,
+            id: matchDoc.id,
+            companyId: resolvedCompanyId,
+            email,
+          };
+          return this.currentEmployeeId;
+        }
+      } catch (emailErr) {
+        console.warn('[PresenceService] Email lookup notice:', emailErr?.message);
+      }
+    }
+
+    // 2. Fallback: company-scoped collection scan
     try {
       const snap = await getDocs(collection(db, 'employees'));
       if (snap && !snap.empty) {
         const docs = snap.docs.map(d => ({ id: d.id, ...d.data() }));
 
         if (targetUser?.id && docs.some(d => d.id === targetUser.id)) {
+          const match = docs.find(d => d.id === targetUser.id);
           this.currentEmployeeId = targetUser.id;
+          if (match?.companyId) setMobileCompanyScope(match.companyId);
+          this.currentUser = { ...(targetUser || {}), ...match, id: match.id };
           return this.currentEmployeeId;
         }
 
@@ -60,6 +100,8 @@ class PresenceService {
           const matchUid = docs.find(d => d.id === targetUser.uid || d.uid === targetUser.uid);
           if (matchUid) {
             this.currentEmployeeId = matchUid.id;
+            if (matchUid.companyId) setMobileCompanyScope(matchUid.companyId);
+            this.currentUser = { ...(targetUser || {}), ...matchUid, id: matchUid.id };
             return this.currentEmployeeId;
           }
         }
@@ -75,6 +117,8 @@ class PresenceService {
 
           if (match) {
             this.currentEmployeeId = match.id;
+            if (match.companyId) setMobileCompanyScope(match.companyId);
+            this.currentUser = { ...(targetUser || {}), ...match, id: match.id };
             return match.id;
           }
         }
@@ -133,7 +177,12 @@ class PresenceService {
       await ensureAuthenticatedSession();
     } catch (_) {}
 
-    const empId = await this.resolveEmployeeId(this.currentUser);
+    let empId = await this.resolveEmployeeId(this.currentUser);
+    // Ensure user_profiles/{uid} is synced so Firestore rules always permit employee heartbeat updates
+    try {
+      await syncEmployeeUserProfile({ ...(this.currentUser || {}), id: empId || this.currentUser?.id });
+    } catch (_) {}
+
     // Only actively fetch GPS coordinates when shift monitoring is active (Requirement 10 & 11)
     const isActivelyMonitored = locationLogService.isPeriodicLoggingActive();
     const loc = (isOnline && isActivelyMonitored) ? await this.getQuickLocation() : null;
@@ -145,6 +194,7 @@ class PresenceService {
       isOnline: Boolean(isOnline),
       lastActive: now,
       lastHeartbeat: now,
+      lastHeartbeatAt: serverTimestamp(),
       lastSeen: isoString,
       updatedAt: isoString,
     };
@@ -176,7 +226,21 @@ class PresenceService {
       try {
         await updateDoc(doc(db, 'employees', empId), payload);
       } catch (e) {
-        console.warn('[PresenceService] updateDoc error:', e?.message);
+        const msg = String(e?.message || '').toLowerCase();
+        const code = e?.code || '';
+        if (code === 'not-found' || code === 'permission-denied' || msg.includes('no document to update') || msg.includes('insufficient permissions')) {
+          // Re-resolve authoritative Firestore doc ID by email & re-sync profile once, then retry
+          this.currentEmployeeId = null;
+          empId = await this.resolveEmployeeId(this.currentUser, true);
+          if (empId) {
+            await syncEmployeeUserProfile({ ...(this.currentUser || {}), id: empId }).catch(() => {});
+            await updateDoc(doc(db, 'employees', empId), payload).catch((retryErr) => {
+              console.warn('[PresenceService] retry updateDoc error:', retryErr?.message);
+            });
+          }
+        } else {
+          console.warn('[PresenceService] updateDoc error:', e?.message);
+        }
       }
     }
   }
@@ -184,7 +248,10 @@ class PresenceService {
   async startPresence(user, employeeId = null, initialStatus = null) {
     if (!user && !employeeId) return;
 
-    this.currentUser = user || this.currentUser;
+    this.currentUser = user ? { ...(this.currentUser || {}), ...user } : this.currentUser;
+    if (this.currentUser?.companyId) {
+      setMobileCompanyScope(this.currentUser.companyId);
+    }
     if (employeeId && !String(employeeId).startsWith('emp_current')) {
       this.currentEmployeeId = employeeId;
     }
@@ -206,7 +273,7 @@ class PresenceService {
       if (this.isRunning) {
         this.sendHeartbeat(true);
       }
-    }, 45000);
+    }, 25000);
 
     if (!this.appStateSubscription) {
       this.appStateSubscription = AppState.addEventListener('change', (nextAppState) => {

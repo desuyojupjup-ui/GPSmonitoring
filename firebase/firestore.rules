@@ -5,20 +5,16 @@ service cloud.firestore {
     // ────────────────────────────────────────────────────────────────────────
     // SUBAI Two-Portal Multi-Company SaaS & Custom Permissions Security Rules
     //
-    // Architecture:
-    //   Developer (System Provider — Developer Portal: /developer*)
-    //     ↓ manages Companies, Plans/Subscriptions, Company Owners, Activation,
-    //       Company Admin Approval & System-Wide Monitoring/Support
-    //   Company Owner / Company Admin (Company Admin Portal: /login → /)
-    //     ↓ strictly isolated to own companyId; manages Employees, Worksites,
-    //       Assignments, Attendance, Verifications, Monitoring, Reports & Company Users
-    //   Company Users (Position label + Custom Module Permissions map)
-    //     ↓ strictly isolated to own companyId + checked permissions
-    //   Employees (Mobile App — strictly isolated to own companyId; read-only Assignments)
+    // Performance & Security Note:
+    //   Every rule fetches /user_profiles/$(request.auth.uid) AT MOST ONCE via
+    //   a `let` binding (1 exists + 1 get = 2 calls total, well under Firestore's
+    //   per-request document-access limit) and passes the loaded profile map `p`
+    //   into pure map helpers.
     //
-    // Profile mapping stored in /user_profiles/{request.auth.uid}
-    // Query-planner note: sameCompany(data) uses direct `data.companyId == userCompanyId()`
-    // so Firestore enforces strict database-level tenant isolation on BOTH get AND list queries.
+    // Query-planner note:
+    //   List/read rules compare `resource.data.companyId == pCompany(p)` directly
+    //   so Firestore enforces strict database-level tenant isolation on BOTH get
+    //   AND list queries.
     // ────────────────────────────────────────────────────────────────────────
 
     function isAuthenticated() {
@@ -30,86 +26,282 @@ service cloud.firestore {
         exists(/databases/$(database)/documents/user_profiles/$(request.auth.uid));
     }
 
-    function profile() {
+    function getProfile() {
       return get(/databases/$(database)/documents/user_profiles/$(request.auth.uid)).data;
     }
 
-    function isActiveProfile() {
-      return !hasProfile() || profile().get('status', 'Active') == 'Active';
+    // ── Pure Map Helpers (ZERO exists/get calls) ───────────────────────────
+    function strLower(data, field) {
+      return (field in data && data[field] is string) ? data[field].lower() : '';
+    }
+
+    function authEmailLower() {
+      return (isAuthenticated() && request.auth.token.email is string)
+        ? request.auth.token.email.lower()
+        : '__no_auth_email__';
+    }
+
+    function pActive(p) {
+      return p.get('status', 'Active') == 'Active';
     }
 
     // ONLY System Provider Developer operates the Developer Portal across companies
-    function isDeveloper() {
-      return hasProfile() &&
-        isActiveProfile() &&
-        profile().get('role', '') == 'Developer';
+    function pIsDev(p) {
+      return pActive(p) && p.get('role', '') == 'Developer';
     }
 
-    // Company Owner / Company Admin (strictly scoped by sameCompany; legacy Super Admin maps here too)
-    function isCompanyAdmin() {
-      return hasProfile() &&
-        isActiveProfile() &&
-        profile().get('role', '') in ['Company Admin', 'Admin', 'Super Admin', 'System Super Admin'];
+    // Company Owner / Company Admin (strictly scoped by companyId; legacy Super Admin maps here too)
+    function pIsAdmin(p) {
+      return pActive(p) && p.get('role', '') in ['Company Admin', 'Admin', 'Super Admin', 'System Super Admin'];
     }
 
-    function isEmployee() {
-      return hasProfile() && profile().get('role', '') == 'Employee';
+    function pIsEmp(p) {
+      return p.get('role', '') == 'Employee';
     }
 
-    function isCompanyStaff() {
-      return hasProfile() && isActiveProfile() && !isEmployee() && !isDeveloper();
+    function pIsStaff(p) {
+      return pActive(p) && !pIsEmp(p) && !pIsDev(p);
     }
 
-    function userCompanyId() {
-      return hasProfile() ? profile().get('companyId', 'company_default') : 'company_default';
+    function pCompany(p) {
+      return p.get('companyId', 'company_default');
     }
 
-    // Company Admin, Company Users, and Employees are ALL strictly locked to their companyId
-    function sameCompany(data) {
-      return isDeveloper() ||
-        (hasProfile() && data.companyId == userCompanyId());
+    function pEmailLower(p) {
+      return strLower(p, 'email');
     }
 
-    function hasPerm(permKey) {
-      return isDeveloper() ||
-        isCompanyAdmin() ||
-        (isCompanyStaff() && profile().get('permissions', {}).get(permKey, false) == true);
+    function pPerm(p, permKey) {
+      return pIsDev(p) || pIsAdmin(p) ||
+        (pIsStaff(p) && ('permissions' in p) && (p.permissions is map) && p.permissions.get(permKey, false) == true);
     }
 
-    function isEmployeeSelf(empDocId, data) {
-      return isEmployee() &&
-        sameCompany(data) &&
-        (
-          empDocId == profile().get('employeeId', '__none__') ||
+    // Document-level company check for single-doc writes (safely handles legacy docs lacking companyId)
+    function pSameCompanyDoc(p, data) {
+      return pIsDev(p) || data.get('companyId', 'company_default') == pCompany(p);
+    }
+
+    function pIsEmployeeSelf(hasP, p, empDocId, data) {
+      return isAuthenticated() && (
+        (hasP && pIsEmp(p) && pSameCompanyDoc(p, data) && (
+          empDocId == p.get('employeeId', '__none__') ||
           data.get('uid', '') == request.auth.uid ||
-          data.get('email', '') == profile().get('email', '__none__')
-        );
+          (strLower(data, 'email') != '' && strLower(data, 'email') == pEmailLower(p))
+        )) ||
+        (authEmailLower() != '__no_auth_email__' &&
+          strLower(data, 'email') == authEmailLower() &&
+          (!hasP || pSameCompanyDoc(p, data))) ||
+        (data.get('uid', '') == request.auth.uid &&
+          (!hasP || pSameCompanyDoc(p, data)))
+      );
     }
 
-    function isOwnEmployeeData(data) {
-      return isEmployee() &&
-        sameCompany(data) &&
-        (
-          data.get('employeeId', '') == profile().get('employeeId', '__none__') ||
-          data.get('employee_id', '') == profile().get('employeeId', '__none__') ||
+    function pIsOwnEmployeeData(hasP, p, data) {
+      return isAuthenticated() && (
+        (hasP && pIsEmp(p) && pSameCompanyDoc(p, data) && (
+          data.get('employeeId', '') == p.get('employeeId', '__none__') ||
+          data.get('employeeDocId', '') == p.get('employeeId', '__none__') ||
+          data.get('employee_id', '') == p.get('employeeId', '__none__') ||
           data.get('employeeUid', '') == request.auth.uid ||
-          data.get('email', '') == profile().get('email', '__none__') ||
-          data.get('employeeEmail', '') == profile().get('email', '__none__')
-        );
+          (strLower(data, 'email') != '' && strLower(data, 'email') == pEmailLower(p)) ||
+          (strLower(data, 'employeeEmail') != '' && strLower(data, 'employeeEmail') == pEmailLower(p))
+        )) ||
+        (authEmailLower() != '__no_auth_email__' &&
+          (!hasP || pSameCompanyDoc(p, data)) &&
+          (
+            strLower(data, 'email') == authEmailLower() ||
+            strLower(data, 'employeeEmail') == authEmailLower() ||
+            data.get('employeeUid', '') == request.auth.uid
+          ))
+      );
+    }
+
+    // ── Single-Fetch Rule Evaluators (max 1 exists + 1 get = 2 calls total) ─
+    function isDeveloper() {
+      let hasP = hasProfile();
+      return hasP && pIsDev(getProfile());
+    }
+
+    function canReadSameCompany() {
+      let hasP = hasProfile();
+      let p = hasP ? getProfile() : {};
+      return hasP && (pIsDev(p) || resource.data.companyId == pCompany(p));
+    }
+
+    function canReadStaffOrEmp() {
+      let hasP = hasProfile();
+      let p = hasP ? getProfile() : {};
+      return hasP && (
+        pIsDev(p) ||
+        (resource.data.companyId == pCompany(p) && (pIsStaff(p) || pIsEmp(p)))
+      );
+    }
+
+    function canReadPerm1(k1, allowEmp) {
+      let hasP = hasProfile();
+      let p = hasP ? getProfile() : {};
+      return hasP && (
+        pIsDev(p) ||
+        (resource.data.companyId == pCompany(p) && ((allowEmp && pIsEmp(p)) || pPerm(p, k1)))
+      );
+    }
+
+    function canReadPerm2(k1, k2, allowEmp) {
+      let hasP = hasProfile();
+      let p = hasP ? getProfile() : {};
+      return hasP && (
+        pIsDev(p) ||
+        (resource.data.companyId == pCompany(p) && ((allowEmp && pIsEmp(p)) || pPerm(p, k1) || pPerm(p, k2)))
+      );
+    }
+
+    function canReadPerm3(k1, k2, k3, allowEmp) {
+      let hasP = hasProfile();
+      let p = hasP ? getProfile() : {};
+      return hasP && (
+        pIsDev(p) ||
+        (resource.data.companyId == pCompany(p) && ((allowEmp && pIsEmp(p)) || pPerm(p, k1) || pPerm(p, k2) || pPerm(p, k3)))
+      );
+    }
+
+    function canReadPerm4(k1, k2, k3, k4, allowEmp) {
+      let hasP = hasProfile();
+      let p = hasP ? getProfile() : {};
+      return hasP && (
+        pIsDev(p) ||
+        (resource.data.companyId == pCompany(p) && ((allowEmp && pIsEmp(p)) || pPerm(p, k1) || pPerm(p, k2) || pPerm(p, k3) || pPerm(p, k4)))
+      );
+    }
+
+    function canReadPerm5(k1, k2, k3, k4, k5, allowEmp) {
+      let hasP = hasProfile();
+      let p = hasP ? getProfile() : {};
+      return hasP && (
+        pIsDev(p) ||
+        (resource.data.companyId == pCompany(p) && ((allowEmp && pIsEmp(p)) || pPerm(p, k1) || pPerm(p, k2) || pPerm(p, k3) || pPerm(p, k4) || pPerm(p, k5)))
+      );
+    }
+
+    function canCreatePerm(permKey) {
+      let hasP = hasProfile();
+      let p = hasP ? getProfile() : {};
+      return hasP && (pIsDev(p) || (pSameCompanyDoc(p, request.resource.data) && pPerm(p, permKey)));
+    }
+
+    function canUpdatePerm(permKey) {
+      let hasP = hasProfile();
+      let p = hasP ? getProfile() : {};
+      return hasP && (pIsDev(p) || (pSameCompanyDoc(p, resource.data) && pSameCompanyDoc(p, request.resource.data) && pPerm(p, permKey)));
+    }
+
+    function canDeletePerm(permKey) {
+      let hasP = hasProfile();
+      let p = hasP ? getProfile() : {};
+      return hasP && (pIsDev(p) || (pSameCompanyDoc(p, resource.data) && pPerm(p, permKey)));
+    }
+
+    function canCreatePermOrOwnEmp(permKey) {
+      let hasP = hasProfile();
+      let p = hasP ? getProfile() : {};
+      return (hasP && (pIsDev(p) || (pSameCompanyDoc(p, request.resource.data) && pPerm(p, permKey)))) ||
+        pIsOwnEmployeeData(hasP, p, request.resource.data);
+    }
+
+    function canUpdatePermOrOwnEmp(permKey) {
+      let hasP = hasProfile();
+      let p = hasP ? getProfile() : {};
+      return (hasP && (pIsDev(p) || (pSameCompanyDoc(p, resource.data) && pSameCompanyDoc(p, request.resource.data) && pPerm(p, permKey)))) ||
+        (pIsOwnEmployeeData(hasP, p, resource.data) &&
+          request.resource.data.get('companyId', 'company_default') == resource.data.get('companyId', 'company_default'));
+    }
+
+    function canCreatePerm2OrOwnEmp(k1, k2) {
+      let hasP = hasProfile();
+      let p = hasP ? getProfile() : {};
+      return (hasP && (pIsDev(p) || (pSameCompanyDoc(p, request.resource.data) && (pPerm(p, k1) || pPerm(p, k2))))) ||
+        pIsOwnEmployeeData(hasP, p, request.resource.data);
+    }
+
+    function canCreateStaffOrOwnEmp() {
+      let hasP = hasProfile();
+      let p = hasP ? getProfile() : {};
+      return (hasP && (pIsDev(p) || (pSameCompanyDoc(p, request.resource.data) && pIsStaff(p)))) ||
+        pIsOwnEmployeeData(hasP, p, request.resource.data);
+    }
+
+    function canManageTelemetry(permKey) {
+      let hasP = hasProfile();
+      let p = hasP ? getProfile() : {};
+      return hasP && (pIsDev(p) || (pSameCompanyDoc(p, resource.data) && (pIsAdmin(p) || pPerm(p, permKey))));
+    }
+
+    function canAdminOwnCompanyDoc() {
+      let hasP = hasProfile();
+      let p = hasP ? getProfile() : {};
+      return hasP && (pIsDev(p) || (pSameCompanyDoc(p, resource.data) && pIsAdmin(p)));
+    }
+
+    function canReadEmployee() {
+      let hasP = hasProfile();
+      let p = hasP ? getProfile() : {};
+      return isAuthenticated() && (
+        !hasP ||
+        pIsDev(p) ||
+        resource.data.email == request.auth.token.email ||
+        resource.data.email == p.get('email', '__none__') ||
+        (resource.data.companyId == pCompany(p) && (
+          pIsEmp(p) ||
+          pPerm(p, 'employees') ||
+          pPerm(p, 'dashboard') ||
+          pPerm(p, 'assignments') ||
+          pPerm(p, 'attendance') ||
+          pPerm(p, 'live_monitoring') ||
+          pPerm(p, 'facial_verification') ||
+          pPerm(p, 'anomaly_detection') ||
+          pPerm(p, 'reports')
+        ))
+      );
+    }
+
+    function canUpdateEmployee(employeeId) {
+      let hasP = hasProfile();
+      let p = hasP ? getProfile() : {};
+      let dev = hasP && pIsDev(p);
+      let staffAllowed = hasP && pSameCompanyDoc(p, resource.data) && pSameCompanyDoc(p, request.resource.data) && (
+        pPerm(p, 'employees') ||
+        pPerm(p, 'assignments') ||
+        pPerm(p, 'live_monitoring') ||
+        pPerm(p, 'facial_verification')
+      );
+      let selfAllowed = pIsEmployeeSelf(hasP, p, employeeId, resource.data) &&
+        !request.resource.data.diff(resource.data).affectedKeys().hasAny(['companyId', 'role', 'idNum']);
+      return isAuthenticated() && (dev || staffAllowed || selfAllowed);
     }
 
     // ── Auth Profile Mapping (synced on Portal & Mobile login) ─────────────
+    function canReadUserProfile(uid) {
+      let hasP = hasProfile();
+      let p = hasP ? getProfile() : {};
+      return isAuthenticated() && (
+        request.auth.uid == uid ||
+        (hasP && pIsDev(p)) ||
+        (hasP && pIsAdmin(p) && resource.data.companyId == pCompany(p))
+      );
+    }
+
+    function canWriteUserProfile(uid) {
+      let hasP = hasProfile();
+      let p = hasP ? getProfile() : {};
+      return isAuthenticated() && (
+        request.auth.uid == uid ||
+        (hasP && pIsDev(p)) ||
+        (hasP && pIsAdmin(p) && pSameCompanyDoc(p, request.resource.data))
+      );
+    }
+
     match /user_profiles/{uid} {
-      allow read: if isAuthenticated() && (
-        request.auth.uid == uid ||
-        isDeveloper() ||
-        (isCompanyAdmin() && sameCompany(resource.data))
-      );
-      allow create, update: if isAuthenticated() && (
-        request.auth.uid == uid ||
-        isDeveloper() ||
-        (isCompanyAdmin() && sameCompany(request.resource.data))
-      );
+      allow read: if canReadUserProfile(uid);
+      allow create, update: if canWriteUserProfile(uid);
       allow delete: if isDeveloper();
     }
 
@@ -120,352 +312,302 @@ service cloud.firestore {
     }
 
     // ── Companies Directory (Developer manages plans/activation; Company Admin may update own logoUrl only) ──
+    function canReadCompanyDoc(companyId) {
+      let hasP = hasProfile();
+      let p = hasP ? getProfile() : {};
+      return isAuthenticated() && (!hasP || pIsDev(p) || companyId == pCompany(p));
+    }
+
+    function canCreateCompanyDoc(companyId) {
+      let hasP = hasProfile();
+      let p = hasP ? getProfile() : {};
+      return hasP && (pIsDev(p) || (pIsAdmin(p) && companyId == 'company_default' && pCompany(p) == 'company_default'));
+    }
+
+    function canUpdateCompanyDoc(companyId) {
+      let hasP = hasProfile();
+      let p = hasP ? getProfile() : {};
+      return hasP && (
+        pIsDev(p) ||
+        (pIsAdmin(p) && companyId == pCompany(p) &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['logoUrl', 'updatedAt']))
+      );
+    }
+
     match /companies/{companyId} {
-      allow read: if isDeveloper() ||
-        (isAuthenticated() && (!hasProfile() || companyId == userCompanyId()));
-      allow create: if isDeveloper() ||
-        (isCompanyAdmin() && companyId == 'company_default' && userCompanyId() == 'company_default');
-      allow update: if isDeveloper() ||
-        (isCompanyAdmin() && companyId == userCompanyId() &&
-          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['logoUrl', 'updatedAt']));
+      allow read: if canReadCompanyDoc(companyId);
+      allow create: if canCreateCompanyDoc(companyId);
+      allow update: if canUpdateCompanyDoc(companyId);
       allow delete: if isDeveloper();
     }
 
     // ── Portal Users & Custom Module Permissions ───────────────────────────
-    match /users/{userId} {
-      allow read: if isAuthenticated() && (
-        !hasProfile() ||
-        isDeveloper() ||
-        resource.data.email == profile().get('email', '__none__') ||
-        (sameCompany(resource.data) && hasPerm('users'))
+    function canReadPortalUser() {
+      let hasP = hasProfile();
+      let p = hasP ? getProfile() : {};
+      return isAuthenticated() && (
+        !hasP ||
+        pIsDev(p) ||
+        resource.data.email == p.get('email', '__none__') ||
+        (resource.data.companyId == pCompany(p) && pPerm(p, 'users'))
       );
+    }
 
-      // Developer creates & approves Company Admins (and Developers);
-      // Company Admin / users-perm staff creates Company Users ONLY inside their own company.
-      allow create: if isDeveloper() ||
-        (hasPerm('users') && sameCompany(request.resource.data) &&
-          !(request.resource.data.get('role', '') in ['Developer', 'Company Admin', 'Admin', 'Super Admin', 'System Super Admin']));
+    function canCreatePortalUser() {
+      let hasP = hasProfile();
+      let p = hasP ? getProfile() : {};
+      return hasP && (
+        pIsDev(p) ||
+        (pPerm(p, 'users') && pSameCompanyDoc(p, request.resource.data) &&
+          !(request.resource.data.get('role', '') in ['Developer', 'Company Admin', 'Admin', 'Super Admin', 'System Super Admin']))
+      );
+    }
 
-      allow update: if isDeveloper() ||
+    function canUpdatePortalUser() {
+      let hasP = hasProfile();
+      let p = hasP ? getProfile() : {};
+      return hasP && (
+        pIsDev(p) ||
         // Self-profile update (lastLogin, avatar, password, name) without role/company/status escalation
-        (hasProfile() &&
-          resource.data.email == profile().get('email', '__none__') &&
+        (resource.data.email == p.get('email', '__none__') &&
           request.resource.data.email == resource.data.email &&
           request.resource.data.get('role', '') == resource.data.get('role', '') &&
           request.resource.data.get('companyId', '') == resource.data.get('companyId', '') &&
           request.resource.data.get('status', 'Active') == resource.data.get('status', 'Active')) ||
         // Company Admin / users-perm staff manages Company Users inside their own company
-        (hasPerm('users') && sameCompany(resource.data) && sameCompany(request.resource.data) &&
+        (pPerm(p, 'users') && pSameCompanyDoc(p, resource.data) && pSameCompanyDoc(p, request.resource.data) &&
           !(resource.data.get('role', '') in ['Developer', 'Company Admin', 'Admin', 'Super Admin', 'System Super Admin']) &&
-          !(request.resource.data.get('role', '') in ['Developer', 'Company Admin', 'Admin', 'Super Admin', 'System Super Admin']));
+          !(request.resource.data.get('role', '') in ['Developer', 'Company Admin', 'Admin', 'Super Admin', 'System Super Admin']))
+      );
+    }
 
-      allow delete: if isDeveloper() ||
-        (hasPerm('users') && sameCompany(resource.data) &&
-          !(resource.data.get('role', '') in ['Developer', 'Company Admin', 'Admin', 'Super Admin', 'System Super Admin']));
+    function canDeletePortalUser() {
+      let hasP = hasProfile();
+      let p = hasP ? getProfile() : {};
+      return hasP && (
+        pIsDev(p) ||
+        (pPerm(p, 'users') && pSameCompanyDoc(p, resource.data) &&
+          !(resource.data.get('role', '') in ['Developer', 'Company Admin', 'Admin', 'Super Admin', 'System Super Admin']))
+      );
+    }
+
+    match /users/{userId} {
+      allow read: if canReadPortalUser();
+      allow create: if canCreatePortalUser();
+      allow update: if canUpdatePortalUser();
+      allow delete: if canDeletePortalUser();
     }
 
     match /Users/{userId} {
-      allow read: if isDeveloper() || (hasProfile() && sameCompany(resource.data));
-      allow write: if isDeveloper() || (hasPerm('users') && sameCompany(request.resource.data));
+      allow read: if canReadSameCompany();
+      allow create: if canCreatePerm('users');
+      allow update: if canUpdatePerm('users');
+      allow delete: if canDeletePerm('users');
     }
 
     match /adminUsers/{docId} {
-      allow read: if isDeveloper() || (hasPerm('users') && sameCompany(resource.data));
+      allow read: if canReadPerm1('users', false);
       allow write: if isDeveloper();
     }
 
     // ── Employees (Multi-company isolated; employees may only update self profile/presence/face) ──
     match /employees/{employeeId} {
-      allow read: if isAuthenticated() && (
-        !hasProfile() ||
-        isDeveloper() ||
-        resource.data.email == request.auth.token.email ||
-        resource.data.email == profile().get('email', '__none__') ||
-        (sameCompany(resource.data) && (
-          hasPerm('employees') ||
-          hasPerm('dashboard') ||
-          hasPerm('assignments') ||
-          hasPerm('attendance') ||
-          hasPerm('live_monitoring') ||
-          hasPerm('facial_verification') ||
-          hasPerm('anomaly_detection') ||
-          hasPerm('reports') ||
-          isEmployee()
-        ))
-      );
-      allow create: if isDeveloper() ||
-        (sameCompany(request.resource.data) && hasPerm('employees'));
-      allow update: if isDeveloper() ||
-        (sameCompany(resource.data) && sameCompany(request.resource.data) && (
-          hasPerm('employees') ||
-          hasPerm('assignments') ||
-          hasPerm('live_monitoring') ||
-          hasPerm('facial_verification') ||
-          (isEmployeeSelf(employeeId, resource.data) &&
-            !request.resource.data.diff(resource.data).affectedKeys().hasAny(['companyId', 'role', 'idNum']))
-        ));
-      allow delete: if isDeveloper() ||
-        (sameCompany(resource.data) && hasPerm('employees'));
+      allow read: if canReadEmployee();
+      allow create: if canCreatePerm('employees');
+      allow update: if canUpdateEmployee(employeeId);
+      allow delete: if canDeletePerm('employees');
     }
 
     match /Employees/{employeeId} {
-      allow read: if isDeveloper() || (sameCompany(resource.data) && (hasPerm('employees') || isEmployee()));
-      allow write: if isDeveloper() || (sameCompany(request.resource.data) && hasPerm('employees'));
+      allow read: if canReadPerm1('employees', true);
+      allow create: if canCreatePerm('employees');
+      allow update: if canUpdatePerm('employees');
+      allow delete: if canDeletePerm('employees');
     }
 
     // ── Worksites (Company-scoped; employees read-only) ────────────────────
     match /Sites/{siteId} {
-      allow read: if isDeveloper() || sameCompany(resource.data);
-      allow create, update: if isDeveloper() || (sameCompany(request.resource.data) && hasPerm('worksites'));
-      allow delete: if isDeveloper() || (sameCompany(resource.data) && hasPerm('worksites'));
+      allow read: if canReadSameCompany();
+      allow create: if canCreatePerm('worksites');
+      allow update: if canUpdatePerm('worksites');
+      allow delete: if canDeletePerm('worksites');
     }
     match /sites/{siteId} {
-      allow read: if isDeveloper() || sameCompany(resource.data);
-      allow create, update: if isDeveloper() || (sameCompany(request.resource.data) && hasPerm('worksites'));
-      allow delete: if isDeveloper() || (sameCompany(resource.data) && hasPerm('worksites'));
+      allow read: if canReadSameCompany();
+      allow create: if canCreatePerm('worksites');
+      allow update: if canUpdatePerm('worksites');
+      allow delete: if canDeletePerm('worksites');
     }
 
     // ── Assignments (Employees READ-ONLY — cannot modify admin-controlled assignments!) ──
     match /Assignments/{assignmentId} {
-      allow read: if isDeveloper() ||
-        (sameCompany(resource.data) && (
-          hasPerm('assignments') ||
-          hasPerm('dashboard') ||
-          hasPerm('live_monitoring') ||
-          hasPerm('attendance') ||
-          hasPerm('reports') ||
-          isEmployee()
-        ));
-      allow create, update: if isDeveloper() ||
-        (sameCompany(request.resource.data) && hasPerm('assignments'));
-      allow delete: if isDeveloper() ||
-        (sameCompany(resource.data) && hasPerm('assignments'));
+      allow read: if canReadPerm5('assignments', 'dashboard', 'live_monitoring', 'attendance', 'reports', true);
+      allow create: if canCreatePerm('assignments');
+      allow update: if canUpdatePerm('assignments');
+      allow delete: if canDeletePerm('assignments');
     }
     match /assignments/{assignmentId} {
-      allow read: if isDeveloper() ||
-        (sameCompany(resource.data) && (
-          hasPerm('assignments') ||
-          hasPerm('dashboard') ||
-          hasPerm('live_monitoring') ||
-          hasPerm('attendance') ||
-          hasPerm('reports') ||
-          isEmployee()
-        ));
-      allow create, update: if isDeveloper() ||
-        (sameCompany(request.resource.data) && hasPerm('assignments'));
-      allow delete: if isDeveloper() ||
-        (sameCompany(resource.data) && hasPerm('assignments'));
+      allow read: if canReadPerm5('assignments', 'dashboard', 'live_monitoring', 'attendance', 'reports', true);
+      allow create: if canCreatePerm('assignments');
+      allow update: if canUpdatePerm('assignments');
+      allow delete: if canDeletePerm('assignments');
     }
 
     // ── Attendance Records (Company-scoped; employees create/update own check-in/out only) ──
     match /Attendance/{attendanceId} {
-      allow read: if isDeveloper() ||
-        (sameCompany(resource.data) && (
-          hasPerm('attendance') ||
-          hasPerm('dashboard') ||
-          hasPerm('live_monitoring') ||
-          hasPerm('reports') ||
-          hasPerm('analytics') ||
-          isEmployee()
-        ));
-      allow create: if isDeveloper() ||
-        (sameCompany(request.resource.data) && (hasPerm('attendance') || isOwnEmployeeData(request.resource.data)));
-      allow update: if isDeveloper() ||
-        (sameCompany(resource.data) && sameCompany(request.resource.data) && (hasPerm('attendance') || isOwnEmployeeData(resource.data)));
-      allow delete: if isDeveloper() ||
-        (sameCompany(resource.data) && hasPerm('attendance'));
+      allow read: if canReadPerm5('attendance', 'dashboard', 'live_monitoring', 'reports', 'analytics', true);
+      allow create: if canCreatePermOrOwnEmp('attendance');
+      allow update: if canUpdatePermOrOwnEmp('attendance');
+      allow delete: if canDeletePerm('attendance');
     }
     match /attendance/{attendanceId} {
-      allow read: if isDeveloper() ||
-        (sameCompany(resource.data) && (
-          hasPerm('attendance') ||
-          hasPerm('dashboard') ||
-          hasPerm('live_monitoring') ||
-          hasPerm('reports') ||
-          hasPerm('analytics') ||
-          isEmployee()
-        ));
-      allow create: if isDeveloper() ||
-        (sameCompany(request.resource.data) && (hasPerm('attendance') || isOwnEmployeeData(request.resource.data)));
-      allow update: if isDeveloper() ||
-        (sameCompany(resource.data) && sameCompany(request.resource.data) && (hasPerm('attendance') || isOwnEmployeeData(resource.data)));
-      allow delete: if isDeveloper() ||
-        (sameCompany(resource.data) && hasPerm('attendance'));
+      allow read: if canReadPerm5('attendance', 'dashboard', 'live_monitoring', 'reports', 'analytics', true);
+      allow create: if canCreatePermOrOwnEmp('attendance');
+      allow update: if canUpdatePermOrOwnEmp('attendance');
+      allow delete: if canDeletePerm('attendance');
     }
     match /attendance_logs/{logId} {
-      allow read: if isDeveloper() ||
-        (sameCompany(resource.data) && (hasPerm('attendance') || isEmployee()));
-      allow create: if isDeveloper() ||
-        (sameCompany(request.resource.data) && (hasPerm('attendance') || isOwnEmployeeData(request.resource.data)));
-      allow update, delete: if isDeveloper() || (sameCompany(resource.data) && hasPerm('attendance'));
+      allow read: if canReadPerm1('attendance', true);
+      allow create: if canCreatePermOrOwnEmp('attendance');
+      allow update: if canUpdatePerm('attendance');
+      allow delete: if canDeletePerm('attendance');
     }
 
     // ── Facial Verifications (Admin requests + employee selfie submissions) ──
     match /facial_verifications/{docId} {
-      allow read: if isDeveloper() ||
-        (sameCompany(resource.data) && (
-          hasPerm('facial_verification') ||
-          hasPerm('dashboard') ||
-          hasPerm('reports') ||
-          isEmployee()
-        ));
-      allow create: if isDeveloper() ||
-        (sameCompany(request.resource.data) && (hasPerm('facial_verification') || isOwnEmployeeData(request.resource.data)));
-      allow update: if isDeveloper() ||
-        (sameCompany(resource.data) && sameCompany(request.resource.data) && (hasPerm('facial_verification') || isOwnEmployeeData(resource.data)));
-      allow delete: if isDeveloper() ||
-        (sameCompany(resource.data) && hasPerm('facial_verification'));
+      allow read: if canReadPerm3('facial_verification', 'dashboard', 'reports', true);
+      allow create: if canCreatePermOrOwnEmp('facial_verification');
+      allow update: if canUpdatePermOrOwnEmp('facial_verification');
+      allow delete: if canDeletePerm('facial_verification');
     }
 
     // ── AI Anomalies & Operational Monitoring Events ───────────────────────
     match /ai_analysis/{docId} {
-      allow read: if isDeveloper() ||
-        (sameCompany(resource.data) && (
-          hasPerm('anomaly_detection') ||
-          hasPerm('dashboard') ||
-          hasPerm('analytics') ||
-          hasPerm('reports') ||
-          isEmployee()
-        ));
-      allow create: if isDeveloper() ||
-        (sameCompany(request.resource.data) && (hasPerm('anomaly_detection') || isCompanyStaff() || isOwnEmployeeData(request.resource.data)));
-      allow update: if isDeveloper() ||
-        (sameCompany(resource.data) && sameCompany(request.resource.data) && (hasPerm('anomaly_detection') || isOwnEmployeeData(resource.data)));
-      allow delete: if isDeveloper() ||
-        (sameCompany(resource.data) && hasPerm('anomaly_detection'));
+      allow read: if canReadPerm4('anomaly_detection', 'dashboard', 'analytics', 'reports', true);
+      allow create: if canCreateStaffOrOwnEmp();
+      allow update: if canUpdatePermOrOwnEmp('anomaly_detection');
+      allow delete: if canDeletePerm('anomaly_detection');
     }
 
     match /anomaly_responses/{docId} {
-      allow read: if isDeveloper() ||
-        (sameCompany(resource.data) && (hasPerm('anomaly_detection') || isEmployee()));
-      allow create, update: if isDeveloper() ||
-        (sameCompany(request.resource.data) && (hasPerm('anomaly_detection') || isOwnEmployeeData(request.resource.data)));
-      allow delete: if isDeveloper() || (sameCompany(resource.data) && hasPerm('anomaly_detection'));
+      allow read: if canReadPerm1('anomaly_detection', true);
+      allow create: if canCreatePermOrOwnEmp('anomaly_detection');
+      allow update: if canUpdatePermOrOwnEmp('anomaly_detection');
+      allow delete: if canDeletePerm('anomaly_detection');
     }
 
     // ── Fraud & Security Reports ───────────────────────────────────────────
     match /fraud_reports/{docId} {
-      allow read: if isDeveloper() ||
-        (sameCompany(resource.data) && (hasPerm('fraud_reports') || hasPerm('anomaly_detection') || hasPerm('dashboard') || isEmployee()));
-      allow create: if isDeveloper() ||
-        (sameCompany(request.resource.data) && (hasPerm('fraud_reports') || hasPerm('anomaly_detection') || isOwnEmployeeData(request.resource.data)));
-      allow update: if isDeveloper() ||
-        (sameCompany(resource.data) && sameCompany(request.resource.data) && hasPerm('fraud_reports'));
-      allow delete: if isDeveloper() ||
-        (sameCompany(resource.data) && hasPerm('fraud_reports'));
+      allow read: if canReadPerm3('fraud_reports', 'anomaly_detection', 'dashboard', true);
+      allow create: if canCreatePerm2OrOwnEmp('fraud_reports', 'anomaly_detection');
+      allow update: if canUpdatePerm('fraud_reports');
+      allow delete: if canDeletePerm('fraud_reports');
     }
 
     match /security_events/{docId} {
-      allow read: if isDeveloper() ||
-        (sameCompany(resource.data) && (hasPerm('fraud_reports') || hasPerm('anomaly_detection') || isEmployee()));
-      allow create: if isDeveloper() ||
-        (sameCompany(request.resource.data) && (hasPerm('fraud_reports') || hasPerm('anomaly_detection') || isOwnEmployeeData(request.resource.data)));
-      allow update, delete: if isDeveloper() ||
-        (sameCompany(resource.data) && hasPerm('fraud_reports'));
+      allow read: if canReadPerm2('fraud_reports', 'anomaly_detection', true);
+      allow create: if canCreatePerm2OrOwnEmp('fraud_reports', 'anomaly_detection');
+      allow update: if canUpdatePerm('fraud_reports');
+      allow delete: if canDeletePerm('fraud_reports');
     }
 
     match /security_logs/{logId} {
-      allow read: if isDeveloper() ||
-        (sameCompany(resource.data) && (hasPerm('fraud_reports') || isEmployee()));
-      allow create: if isDeveloper() ||
-        (sameCompany(request.resource.data) && (hasPerm('fraud_reports') || isOwnEmployeeData(request.resource.data)));
-      allow update, delete: if isDeveloper() ||
-        (sameCompany(resource.data) && hasPerm('fraud_reports'));
+      allow read: if canReadPerm1('fraud_reports', true);
+      allow create: if canCreatePermOrOwnEmp('fraud_reports');
+      allow update: if canUpdatePerm('fraud_reports');
+      allow delete: if canDeletePerm('fraud_reports');
     }
 
     // ── Delay & Incident Reports ───────────────────────────────────────────
     match /delay_reports/{docId} {
-      allow read: if isDeveloper() ||
-        (sameCompany(resource.data) && (hasPerm('delay_reports') || hasPerm('dashboard') || isEmployee()));
-      allow create: if isDeveloper() ||
-        (sameCompany(request.resource.data) && (hasPerm('delay_reports') || isOwnEmployeeData(request.resource.data)));
-      allow update: if isDeveloper() ||
-        (sameCompany(resource.data) && sameCompany(request.resource.data) && hasPerm('delay_reports'));
-      allow delete: if isDeveloper() ||
-        (sameCompany(resource.data) && hasPerm('delay_reports'));
+      allow read: if canReadPerm2('delay_reports', 'dashboard', true);
+      allow create: if canCreatePermOrOwnEmp('delay_reports');
+      allow update: if canUpdatePerm('delay_reports');
+      allow delete: if canDeletePerm('delay_reports');
     }
 
     match /incident_reports/{docId} {
-      allow read: if isDeveloper() ||
-        (sameCompany(resource.data) && (hasPerm('delay_reports') || hasPerm('dashboard') || isEmployee()));
-      allow create: if isDeveloper() ||
-        (sameCompany(request.resource.data) && (hasPerm('delay_reports') || isOwnEmployeeData(request.resource.data)));
-      allow update: if isDeveloper() ||
-        (sameCompany(resource.data) && sameCompany(request.resource.data) && hasPerm('delay_reports'));
-      allow delete: if isDeveloper() ||
-        (sameCompany(resource.data) && hasPerm('delay_reports'));
+      allow read: if canReadPerm2('delay_reports', 'dashboard', true);
+      allow create: if canCreatePermOrOwnEmp('delay_reports');
+      allow update: if canUpdatePerm('delay_reports');
+      allow delete: if canDeletePerm('delay_reports');
     }
 
     // ── Persistent Notifications (including System Provider support notices) ──
+    function canCreateNotification() {
+      let hasP = hasProfile();
+      let p = hasP ? getProfile() : {};
+      return (hasP && (pIsDev(p) || (pSameCompanyDoc(p, request.resource.data) && (pIsStaff(p) || pIsEmp(p))))) ||
+        pIsOwnEmployeeData(hasP, p, request.resource.data);
+    }
+
+    function canUpdateNotification() {
+      let hasP = hasProfile();
+      let p = hasP ? getProfile() : {};
+      return (hasP && (pIsDev(p) || (pSameCompanyDoc(p, resource.data) && pSameCompanyDoc(p, request.resource.data) &&
+        (pPerm(p, 'notifications') || pPerm(p, 'dashboard'))))) ||
+        (pIsOwnEmployeeData(hasP, p, resource.data) &&
+          request.resource.data.get('companyId', 'company_default') == resource.data.get('companyId', 'company_default'));
+    }
+
     match /notifications/{docId} {
-      allow read: if isDeveloper() ||
-        (sameCompany(resource.data) && (
-          hasPerm('notifications') ||
-          hasPerm('dashboard') ||
-          isEmployee()
-        ));
-      allow create: if isDeveloper() ||
-        (sameCompany(request.resource.data) && (isCompanyStaff() || isEmployee()));
-      allow update: if isDeveloper() ||
-        (sameCompany(resource.data) && sameCompany(request.resource.data) && (
-          hasPerm('notifications') ||
-          hasPerm('dashboard') ||
-          isOwnEmployeeData(resource.data)
-        ));
-      allow delete: if isDeveloper() ||
-        (sameCompany(resource.data) && hasPerm('notifications'));
+      allow read: if canReadPerm2('notifications', 'dashboard', true);
+      allow create: if canCreateNotification();
+      allow update: if canUpdateNotification();
+      allow delete: if canDeletePerm('notifications');
     }
 
     // ── Telemetry, Location Logs, Geofence Events & Activity Logs ──────────
     match /LocationLogs/{logId} {
-      allow read: if isDeveloper() || (sameCompany(resource.data) && (isCompanyStaff() || isEmployee()));
-      allow create: if isDeveloper() || (sameCompany(request.resource.data) && (isCompanyStaff() || isOwnEmployeeData(request.resource.data)));
-      allow update, delete: if isDeveloper() || (sameCompany(resource.data) && (isCompanyAdmin() || hasPerm('live_monitoring')));
+      allow read: if canReadStaffOrEmp();
+      allow create: if canCreateStaffOrOwnEmp();
+      allow update, delete: if canManageTelemetry('live_monitoring');
     }
     match /locationLogs/{logId} {
-      allow read: if isDeveloper() || (sameCompany(resource.data) && (isCompanyStaff() || isEmployee()));
-      allow create: if isDeveloper() || (sameCompany(request.resource.data) && (isCompanyStaff() || isOwnEmployeeData(request.resource.data)));
-      allow update, delete: if isDeveloper() || (sameCompany(resource.data) && (isCompanyAdmin() || hasPerm('live_monitoring')));
+      allow read: if canReadStaffOrEmp();
+      allow create: if canCreateStaffOrOwnEmp();
+      allow update, delete: if canManageTelemetry('live_monitoring');
     }
     match /location_logs/{logId} {
-      allow read: if isDeveloper() || (sameCompany(resource.data) && (isCompanyStaff() || isEmployee()));
-      allow create: if isDeveloper() || (sameCompany(request.resource.data) && (isCompanyStaff() || isOwnEmployeeData(request.resource.data)));
-      allow update, delete: if isDeveloper() || (sameCompany(resource.data) && (isCompanyAdmin() || hasPerm('live_monitoring')));
+      allow read: if canReadStaffOrEmp();
+      allow create: if canCreateStaffOrOwnEmp();
+      allow update, delete: if canManageTelemetry('live_monitoring');
     }
     match /gps_history/{pointId} {
-      allow read: if isDeveloper() || (sameCompany(resource.data) && (isCompanyStaff() || isEmployee()));
-      allow create: if isDeveloper() || (sameCompany(request.resource.data) && (isCompanyStaff() || isOwnEmployeeData(request.resource.data)));
-      allow update, delete: if isDeveloper() || (sameCompany(resource.data) && isCompanyAdmin());
+      allow read: if canReadStaffOrEmp();
+      allow create: if canCreateStaffOrOwnEmp();
+      allow update, delete: if canAdminOwnCompanyDoc();
     }
     match /tracking_logs/{logId} {
-      allow read: if isDeveloper() || (sameCompany(resource.data) && (isCompanyStaff() || isEmployee()));
-      allow create: if isDeveloper() || (sameCompany(request.resource.data) && (isCompanyStaff() || isOwnEmployeeData(request.resource.data)));
-      allow update, delete: if isDeveloper() || (sameCompany(resource.data) && isCompanyAdmin());
+      allow read: if canReadStaffOrEmp();
+      allow create: if canCreateStaffOrOwnEmp();
+      allow update, delete: if canAdminOwnCompanyDoc();
     }
     match /route_logs/{logId} {
-      allow read: if isDeveloper() || (sameCompany(resource.data) && (isCompanyStaff() || isEmployee()));
-      allow create: if isDeveloper() || (sameCompany(request.resource.data) && (isCompanyStaff() || isOwnEmployeeData(request.resource.data)));
-      allow update, delete: if isDeveloper() || (sameCompany(resource.data) && isCompanyAdmin());
+      allow read: if canReadStaffOrEmp();
+      allow create: if canCreateStaffOrOwnEmp();
+      allow update, delete: if canAdminOwnCompanyDoc();
     }
     match /geofence_events/{docId} {
-      allow read: if isDeveloper() || (sameCompany(resource.data) && (isCompanyStaff() || isEmployee()));
-      allow create: if isDeveloper() || (sameCompany(request.resource.data) && (isCompanyStaff() || isOwnEmployeeData(request.resource.data)));
-      allow update, delete: if isDeveloper() || (sameCompany(resource.data) && isCompanyAdmin());
+      allow read: if canReadStaffOrEmp();
+      allow create: if canCreateStaffOrOwnEmp();
+      allow update, delete: if canAdminOwnCompanyDoc();
     }
     match /geofence_violations/{docId} {
-      allow read: if isDeveloper() || (sameCompany(resource.data) && (isCompanyStaff() || isEmployee()));
-      allow create: if isDeveloper() || (sameCompany(request.resource.data) && (isCompanyStaff() || isOwnEmployeeData(request.resource.data)));
-      allow update, delete: if isDeveloper() || (sameCompany(resource.data) && isCompanyAdmin());
+      allow read: if canReadStaffOrEmp();
+      allow create: if canCreateStaffOrOwnEmp();
+      allow update, delete: if canAdminOwnCompanyDoc();
     }
     match /ActivityLogs/{logId} {
-      allow read: if isDeveloper() || (sameCompany(resource.data) && (isCompanyStaff() || isEmployee()));
-      allow create: if isDeveloper() || (sameCompany(request.resource.data) && (isCompanyStaff() || isEmployee()));
-      allow update, delete: if isDeveloper() || (sameCompany(resource.data) && (isCompanyAdmin() || hasPerm('settings')));
+      allow read: if canReadStaffOrEmp();
+      allow create: if canCreateNotification();
+      allow update, delete: if canManageTelemetry('settings');
     }
     match /device_registry/{docId} {
-      allow read: if isDeveloper() || (sameCompany(resource.data) && (isCompanyStaff() || isEmployee()));
-      allow create, update: if isDeveloper() || (sameCompany(request.resource.data) && (isCompanyStaff() || isOwnEmployeeData(request.resource.data)));
-      allow delete: if isDeveloper() || (sameCompany(resource.data) && isCompanyAdmin());
+      allow read: if canReadStaffOrEmp();
+      allow create: if canCreateStaffOrOwnEmp();
+      allow update: if canCreateStaffOrOwnEmp();
+      allow delete: if canAdminOwnCompanyDoc();
     }
 
     // ── Default Deny ───────────────────────────────────────────────────────

@@ -1,31 +1,103 @@
-// Real-time Presence Evaluation (Account must be actively open with heartbeat <= 120s)
+// Track live heartbeat changes observed on the local admin clock so even severe
+// PC-vs-phone/server clock skew still reflects active 25s mobile heartbeats accurately.
+const _observedHeartbeatSig = new Map();
+const _observedHeartbeatLocalAt = new Map();
+
+export function parsePresenceTimestampMs(rawTime) {
+  if (rawTime == null) return 0;
+  if (typeof rawTime === 'number') {
+    return !isNaN(rawTime) && rawTime > 1000000000000 ? rawTime : 0;
+  }
+  if (typeof rawTime?.toDate === 'function') {
+    try {
+      const ms = rawTime.toDate().getTime();
+      return !isNaN(ms) && ms > 1000000000000 ? ms : 0;
+    } catch (_) {
+      return 0;
+    }
+  }
+  if (typeof rawTime?.seconds === 'number') {
+    const ms = rawTime.seconds * 1000 + Math.floor((rawTime.nanoseconds || 0) / 1e6);
+    return !isNaN(ms) && ms > 1000000000000 ? ms : 0;
+  }
+  const parsed = new Date(rawTime).getTime();
+  return !isNaN(parsed) && parsed > 1000000000000 ? parsed : 0;
+}
+
+export function observeEmployeeHeartbeats(employees = []) {
+  if (!Array.isArray(employees)) return;
+  const localNow = Date.now();
+  employees.forEach((emp) => {
+    if (!emp || !emp.id) return;
+    if (emp.isOnline === false || String(emp.status || '').trim().toLowerCase() === 'offline') {
+      _observedHeartbeatLocalAt.delete(emp.id);
+      _observedHeartbeatSig.delete(emp.id);
+      return;
+    }
+    const sig = [
+      parsePresenceTimestampMs(emp.lastHeartbeatAt),
+      parsePresenceTimestampMs(emp.lastHeartbeat),
+      parsePresenceTimestampMs(emp.lastActive),
+      parsePresenceTimestampMs(emp.lastSeen),
+    ].join('|');
+    const prevSig = _observedHeartbeatSig.get(emp.id);
+    if (prevSig !== undefined && prevSig !== sig && sig !== '0|0|0|0') {
+      _observedHeartbeatLocalAt.set(emp.id, localNow);
+    }
+    _observedHeartbeatSig.set(emp.id, sig);
+  });
+}
+
+// Real-time Presence Evaluation (Active when heartbeat is fresh within 3 minutes; tolerates phone/PC clock skew)
 export function isEmployeeOnline(emp, customNow) {
   if (!emp) return false;
   if (emp.isOnline === false) return false;
-  if ((emp.status || '').toString().trim().toLowerCase() === 'offline') return false;
+  const stLower = String(emp.status || '').trim().toLowerCase();
+  if (stLower === 'offline' || stLower === 'inactive') return false;
 
   // Protect against Array.prototype.filter/map/forEach passing (item, index, array)
-  const now = (typeof customNow === 'number' && customNow > 1000000000000) ? customNow : Date.now();
+  const hasCustomNow = typeof customNow === 'number' && customNow > 1000000000000;
+  const now = hasCustomNow ? customNow : Date.now();
 
-  const rawTime = emp.lastActive || emp.lastHeartbeat || emp.lastSeen || emp.lastLocationUpdate || emp.updatedAt;
-  if (rawTime) {
-    const ts = typeof rawTime === 'number'
-      ? rawTime
-      : (rawTime?.toDate ? rawTime.toDate().getTime() : new Date(rawTime).getTime());
-    if (ts && !isNaN(ts)) {
-      const diff = now - ts;
-      return diff >= 0 && diff <= 120000; // 2 minutes active heartbeat window
+  // Window: allow up to 3 minutes stale heartbeat + 5 minutes forward clock skew between phone & PC
+  const MAX_STALE_MS = 180000;
+  const MAX_FUTURE_SKEW_MS = 300000;
+
+  // 1. Prefer authoritative Firestore server timestamp (immune to phone clock drift)
+  const serverHbMs = parsePresenceTimestampMs(emp.lastHeartbeatAt);
+  if (serverHbMs > 0) {
+    const diff = now - serverHbMs;
+    if (diff >= -MAX_FUTURE_SKEW_MS && diff <= MAX_STALE_MS) {
+      return true;
     }
   }
 
-  // Fallback to recent login only if within 2 minutes
-  if (emp.lastLogin) {
-    const loginTs = typeof emp.lastLogin === 'number'
-      ? emp.lastLogin
-      : (emp.lastLogin?.toDate ? emp.lastLogin.toDate().getTime() : new Date(emp.lastLogin).getTime());
-    if (loginTs && !isNaN(loginTs)) {
-      const diff = now - loginTs;
-      return diff >= 0 && diff <= 120000;
+  // 2. Check freshest valid timestamp across all client presence & activity fields
+  const candidates = [
+    emp.lastHeartbeat,
+    emp.lastActive,
+    emp.lastSeen,
+    emp.lastLocationUpdate,
+    emp.updatedAt,
+    emp.lastLogin,
+  ]
+    .map(parsePresenceTimestampMs)
+    .filter((ms) => ms > 0);
+
+  if (candidates.length > 0) {
+    const freshest = Math.max(...candidates);
+    const diff = now - freshest;
+    if (diff >= -MAX_FUTURE_SKEW_MS && diff <= MAX_STALE_MS) {
+      return true;
+    }
+  }
+
+  // 3. Fallback for severe PC-vs-phone clock offset: if a live heartbeat update was observed
+  //    arriving on this client within the last 3 minutes while isOnline === true, treat as online.
+  if (!hasCustomNow && emp.id && emp.isOnline === true) {
+    const observedAt = _observedHeartbeatLocalAt.get(emp.id);
+    if (observedAt && now - observedAt <= MAX_STALE_MS) {
+      return true;
     }
   }
 
