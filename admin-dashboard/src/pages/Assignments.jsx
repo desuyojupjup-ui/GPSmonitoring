@@ -1210,9 +1210,27 @@ export default function Assignments() {
       const nextSites = isNextFixed ? (currSites.length > 0 ? [currSites[0]] : []) : currSites;
       const firstMatched = nextSites[0] ? sites.find(s => (s.name || s.id) === nextSites[0]) : null;
       const siteRad = firstMatched?.radius ? (typeof firstMatched.radius === 'number' ? firstMatched.radius : parseInt(firstMatched.radius)) : null;
+
+      // In New Assignment mode, clear selected employee if they don't belong to the newly chosen category
+      let nextEmpName = prev.empName;
+      let nextEmpId = prev.empId;
+      let nextEmpEmail = prev.empEmail;
+      if (!editId && prev.empName) {
+        const matchedEmp = employees.find(em => em.name === prev.empName || (prev.empId && (em.idNum === prev.empId || em.id === prev.empId)));
+        const matchedIsFixed = (matchedEmp?.workType || 'Fixed Site Employee') !== 'Mobile Field Employee';
+        if (matchedEmp && matchedIsFixed !== isNextFixed) {
+          nextEmpName = '';
+          nextEmpId = '';
+          nextEmpEmail = '';
+        }
+      }
+
       return {
         ...prev,
         workType: nextCategory,
+        empName: nextEmpName,
+        empId: nextEmpId,
+        empEmail: nextEmpEmail,
         assignedSites: nextSites,
         site: isNextFixed ? (nextSites[0] || '') : nextSites.join(', '),
         geofenceRadius: isNextFixed ? (siteRad || prev.geofenceRadius || 20) : (prev.geofenceRadius || 100),
@@ -2243,46 +2261,55 @@ export default function Assignments() {
                       </div>
                     </div>
 
-                    {/* Employee Selection (All Employees — supports seamless work type switching) */}
+                    {/* Employee Selection (strictly filtered to the selected Assignment Category) */}
                     <div>
                       <label style={{ fontSize: 11, fontWeight: 700, color: '#475569', display: 'block', marginBottom: 6 }}>
-                        Select Employee *
+                        {isFixedCategory ? 'Select Fixed Site Employee *' : 'Select Mobile Field Employee *'}
                       </label>
                       <div style={{ position: 'relative' }}>
                         <User size={15} color="#94A3B8" style={{ position: 'absolute', left: 12, top: 12 }} />
-                        <select
-                          value={form.empName}
-                          onChange={handleEmpSelect}
-                          style={{
-                            width: '100%',
-                            padding: '10px 14px 10px 38px',
-                            borderRadius: 12,
-                            border: '1.5px solid #E2E8F0',
-                            fontSize: 13,
-                            outline: 'none',
-                            background: '#FFFFFF',
-                            boxSizing: 'border-box',
-                            color: '#0F172A',
-                            fontWeight: 600,
-                            cursor: 'pointer'
-                          }}
-                        >
-                          <option value="">— Select Employee —</option>
-                          {fixedEmployees.length > 0 && (
-                            <optgroup label="Fixed Site Employees">
-                              {fixedEmployees.map(e => (
-                                <option key={e.id} value={e.name}>{e.name} — Fixed Site ({e.email || 'Staff'})</option>
-                              ))}
-                            </optgroup>
-                          )}
-                          {fieldEmployees.length > 0 && (
-                            <optgroup label="Mobile Field Employees">
-                              {fieldEmployees.map(e => (
-                                <option key={e.id} value={e.name}>{e.name} — Mobile Field ({e.email || 'Field Staff'})</option>
-                              ))}
-                            </optgroup>
-                          )}
-                        </select>
+                        {(() => {
+                          const baseList = isFixedCategory ? fixedEmployees : fieldEmployees;
+                          const dropdownEmployees = (editId && selectedEmp && !baseList.some(e => e.id === selectedEmp.id))
+                            ? [selectedEmp, ...baseList]
+                            : baseList;
+                          return (
+                            <select
+                              value={form.empName}
+                              onChange={handleEmpSelect}
+                              style={{
+                                width: '100%',
+                                padding: '10px 14px 10px 38px',
+                                borderRadius: 12,
+                                border: '1.5px solid #E2E8F0',
+                                fontSize: 13,
+                                outline: 'none',
+                                background: '#FFFFFF',
+                                boxSizing: 'border-box',
+                                color: '#0F172A',
+                                fontWeight: 600,
+                                cursor: 'pointer'
+                              }}
+                            >
+                              <option value="">
+                                {isFixedCategory ? '— Select Fixed Site Employee —' : '— Select Mobile Field Employee —'}
+                              </option>
+                              {dropdownEmployees.length === 0 ? (
+                                <option value="" disabled>
+                                  {isFixedCategory
+                                    ? 'No Fixed Site Employees available'
+                                    : 'No Mobile Field Employees available'}
+                                </option>
+                              ) : (
+                                dropdownEmployees.map(e => (
+                                  <option key={e.id} value={e.name}>
+                                    {e.name} ({e.email || (isFixedCategory ? 'Fixed Site' : 'Mobile Field')})
+                                  </option>
+                                ))
+                              )}
+                            </select>
+                          );
+                        })()}
                       </div>
                       {form.empName && selectedEmp && (
                         <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 6 }}>
