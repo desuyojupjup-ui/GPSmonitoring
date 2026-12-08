@@ -175,10 +175,10 @@ export default function DeveloperMonitoring() {
   };
 
   return (
-    <div style={{ padding: '24px', minHeight: '100vh', display: 'flex', flexDirection: 'column', gap: '24px' }}>
+    <div className="responsive-page" style={{ padding: '24px', minHeight: '100vh', display: 'flex', flexDirection: 'column', gap: '24px' }}>
 
       {/* Header Banner */}
-      <div style={{
+      <div className="dev-hero-banner" style={{
         background: 'linear-gradient(135deg, #0F172A 0%, #0C4A6E 100%)',
         borderRadius: 16,
         padding: '20px 24px',
@@ -215,7 +215,7 @@ export default function DeveloperMonitoring() {
       </div>
 
       {/* System-Wide KPI Cards */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(195px, 1fr))', gap: 16 }}>
+      <div className="responsive-kpi-4" style={{ gap: 16 }}>
         <div style={cardStyle}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
             <span style={{ fontSize: 11, fontWeight: 700, color: '#64748B' }}>FIREBASE CLOUD STATUS</span>
@@ -262,8 +262,8 @@ export default function DeveloperMonitoring() {
           </p>
         </div>
 
-        <div style={{ overflowX: 'auto' }}>
-          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13, textAlign: 'left' }}>
+        <div className="responsive-table-scroll">
+          <table style={{ width: '100%', minWidth: 740, borderCollapse: 'collapse', fontSize: 13, textAlign: 'left' }}>
             <thead>
               <tr style={{ background: '#F8FAFC', borderBottom: '1px solid #E2E8F0', color: '#475569', fontSize: 11, textTransform: 'uppercase', fontWeight: 700 }}>
                 <th style={{ padding: '10px 14px' }}>Company &amp; Plan</th>
@@ -379,7 +379,7 @@ export default function DeveloperMonitoring() {
       {/* Send Support Notice Modal */}
       {supportModal && (
         <div style={{ position: 'fixed', inset: 0, background: 'rgba(15, 23, 42, 0.65)', backdropFilter: 'blur(2px)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 9999, padding: '24px 16px' }}>
-          <div style={{ background: '#FFFFFF', borderRadius: 16, padding: 24, width: 480, maxWidth: '95vw', maxHeight: '88vh', overflowY: 'auto', boxShadow: '0 20px 60px rgba(0,0,0,0.22)', border: '1px solid #E2E8F0' }}>
+          <div className="responsive-modal-card" style={{ background: '#FFFFFF', borderRadius: 16, padding: 24, width: 480, maxWidth: '95vw', maxHeight: '88vh', overflowY: 'auto', boxShadow: '0 20px 60px rgba(0,0,0,0.22)', border: '1px solid #E2E8F0' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
               <div>
                 <h3 style={{ margin: 0, fontSize: 17, fontWeight: 800, color: '#0F172A' }}>Dispatch System Support Notice</h3>

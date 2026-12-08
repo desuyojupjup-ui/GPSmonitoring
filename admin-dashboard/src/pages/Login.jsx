@@ -262,7 +262,7 @@ export default function Login({ onLogin, currentUser, onLogout, portalMode = 'co
           </p>
 
           {/* Feature Badges */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 16, maxWidth: 480 }}>
+          <div className="subai-login-features" style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 16, maxWidth: 480 }}>
             {[
               { icon: <Activity size={18}/>, title: 'Real-time Telemetry', desc: 'Live GPS & geofencing' },
               { icon: <ShieldCheck size={18}/>, title: 'AI Anti-Spoofing', desc: 'Mock location detection' },
@@ -315,7 +315,7 @@ export default function Login({ onLogin, currentUser, onLogout, portalMode = 'co
         }}>
           {/* Card artwork (login card image). The PNG has transparent margins, so the
               size/position below map just the visible card area onto this box. */}
-          <div aria-hidden="true" style={{
+          <div className="subai-login-card-bg" aria-hidden="true" style={{
             position: 'absolute',
             inset: 0,
             zIndex: -1,
@@ -576,34 +576,81 @@ export default function Login({ onLogin, currentUser, onLogout, portalMode = 'co
       </div>
 
       {/* Footer copyright */}
-      <div style={{ position: 'absolute', bottom: 16, textAlign: 'center', width: '100%', color: '#64748B', fontSize: 12, fontWeight: 500, zIndex: 10 }}>
+      <div className="subai-login-footer" style={{ position: 'absolute', bottom: 16, textAlign: 'center', width: '100%', color: '#64748B', fontSize: 12, fontWeight: 500, zIndex: 10 }}>
         © 2026 SubAi Workforce Monitoring. Enterprise Command Center.
       </div>
 
       {/* Responsive styling */}
       <style>{`
         @media (max-width: 900px) {
+          .subai-login-page {
+            flex-direction: column !important;
+            overflow-y: auto !important;
+          }
           .subai-login-wrapper {
             flex-direction: column !important;
-            padding: 30px 16px 60px !important;
+            justify-content: center !important;
+            padding: 28px 16px 24px !important;
+            gap: 20px;
           }
           .subai-login-left {
             padding-right: 0 !important;
-            margin-bottom: 24px !important;
+            margin-bottom: 0 !important;
             text-align: center;
             align-items: center;
+            flex: none !important;
+            width: 100%;
           }
           .subai-login-left h1 {
-            font-size: 32px !important;
+            font-size: 30px !important;
+            margin-bottom: 10px !important;
           }
           .subai-login-left p {
             font-size: 14px !important;
-            margin-bottom: 20px !important;
+            margin-bottom: 18px !important;
           }
           .subai-login-card {
             width: 100% !important;
-            max-width: 470px !important;
+            max-width: 440px !important;
             padding: 10% 13.4% 23.4% 12.7% !important;
+          }
+          .subai-login-footer {
+            position: static !important;
+            padding: 8px 16px 24px !important;
+          }
+        }
+        @media (max-width: 640px) {
+          .subai-login-features {
+            display: none !important;
+          }
+          .subai-login-left > div:first-child {
+            margin-bottom: 18px !important;
+          }
+          .subai-login-left h1 {
+            font-size: 24px !important;
+          }
+          .subai-login-left p {
+            font-size: 13px !important;
+            margin-bottom: 6px !important;
+          }
+          .subai-login-card-bg {
+            display: none !important;
+          }
+          .subai-login-card {
+            aspect-ratio: auto !important;
+            width: 100% !important;
+            max-width: 100% !important;
+            padding: 24px 18px !important;
+            background: #FFFFFF !important;
+            border-radius: 20px !important;
+            box-shadow: 0 20px 50px rgba(0, 0, 0, 0.35) !important;
+            border: 1px solid rgba(255, 255, 255, 0.25) !important;
+          }
+          .subai-login-card h2 {
+            font-size: 21px !important;
+          }
+          .subai-login-card input {
+            font-size: 16px !important;
           }
         }
       `}</style>

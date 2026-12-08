@@ -389,7 +389,7 @@ export default function ActivityLogs() {
   }, [combinedLogs]);
 
   return (
-    <div style={{ padding: '24px', background: '#F8FAFC', minHeight: '100vh', display: 'flex', flexDirection: 'column', gap: '24px' }}>
+    <div className="responsive-page" style={{ padding: '24px', background: '#F8FAFC', minHeight: '100vh', display: 'flex', flexDirection: 'column', gap: '24px' }}>
       
       {/* TOP HEADER CARD */}
       <div style={{
@@ -418,7 +418,7 @@ export default function ActivityLogs() {
             <Activity size={24} color="white" />
           </div>
           <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
               <h1 style={{ fontSize: '20px', fontWeight: '800', color: '#0F172A', margin: 0 }}>System Activity & Audit Ledger</h1>
               <div style={{ display: 'flex', alignItems: 'center', gap: 5, background: '#ECFDF5', border: '1px solid #6EE7B7', padding: '3px 8px', borderRadius: '12px' }}>
                 <span style={{ width: 6, height: 6, borderRadius: '50%', background: '#10B981' }} />
@@ -537,7 +537,7 @@ export default function ActivityLogs() {
       </div>
 
       {/* MAIN LAYOUT: Table & Filter Controls | Sidebar Charts */}
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 340px', gap: '24px', alignItems: 'start' }}>
+      <div className="responsive-split-layout" style={{ '--sidebar-col': '340px', gap: '24px', alignItems: 'start' }}>
         
         {/* LEFT COLUMN: Datatable Card */}
         <div style={{ background: '#FFFFFF', borderRadius: '16px', border: '1px solid #E2E8F0', boxShadow: '0 1px 3px rgba(0,0,0,0.05)', overflow: 'hidden' }}>

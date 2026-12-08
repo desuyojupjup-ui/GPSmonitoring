@@ -67,24 +67,35 @@ export function isMobileFieldEmployee(employee = null, assignment = null, site =
   const empExtra = `${employee?.employeeType || ''} ${employee?.type || ''} ${employee?.role || ''}`.toLowerCase();
   const asgWt = `${assignment?.workType || ''} ${assignment?.employeeType || ''}`.toLowerCase();
 
-  if (empWt.includes('mobile') || empWt.includes('field')) return true;
-  if (asgWt.includes('mobile') || asgWt.includes('field')) return true;
-  if (empExtra.includes('mobile') || empExtra.includes('field')) return true;
-
-  // Multi-site / route / destination schedules belong strictly to Mobile Field Employees
-  const hasFieldRouting =
+  const hasMultiSiteRouting =
     (Array.isArray(employee?.assignedSites) && employee.assignedSites.length > 1) ||
-    (Array.isArray(employee?.assignedDestinations) && employee.assignedDestinations.length > 0) ||
-    (Array.isArray(employee?.destinationSchedule) && employee.destinationSchedule.length > 0) ||
+    (Array.isArray(employee?.assignedDestinations) && employee.assignedDestinations.length > 1) ||
+    (Array.isArray(employee?.destinationSchedule) && employee.destinationSchedule.length > 1) ||
     Boolean(employee?.assignedSite && String(employee.assignedSite).includes(',')) ||
     (Array.isArray(assignment?.assignedSites) && assignment.assignedSites.length > 1) ||
-    (Array.isArray(assignment?.destinationSchedule) && assignment.destinationSchedule.length > 0) ||
-    Boolean(assignment && !assignment.isVirtualFromProfile && (assignment.originalId || assignment.id)) ||
+    (Array.isArray(assignment?.destinationSchedule) && assignment.destinationSchedule.length > 1) ||
     (Array.isArray(site) && site.length > 1);
+
+  // 1. Explicit assignment workType takes priority (supports both Fixed Site & Mobile Field docs in Assignments)
+  if (asgWt.includes('mobile') || asgWt.includes('field')) return true;
+  if (asgWt.includes('fixed') && !hasMultiSiteRouting) return false;
+
+  // 2. Explicit employee workType
+  if (empWt.includes('mobile') || empWt.includes('field')) return true;
+  if (empWt.includes('fixed') && !hasMultiSiteRouting) return false;
+
+  // 3. Fallback role/type indicators when workType is absent
+  if (empExtra.includes('mobile') || empExtra.includes('field')) return true;
+
+  // 4. Multi-site / route / destination schedules or untyped legacy Assignments docs
+  const hasFieldRouting =
+    hasMultiSiteRouting ||
+    (Array.isArray(employee?.assignedDestinations) && employee.assignedDestinations.length > 0) ||
+    (Array.isArray(employee?.destinationSchedule) && employee.destinationSchedule.length > 0) ||
+    (Array.isArray(assignment?.destinationSchedule) && assignment.destinationSchedule.length > 0) ||
+    Boolean(assignment && !assignment.isVirtualFromProfile && (assignment.originalId || assignment.id));
   if (hasFieldRouting) return true;
 
-  // Explicit Fixed Site Employee with single site
-  if (empWt.includes('fixed')) return false;
   return false;
 }
 

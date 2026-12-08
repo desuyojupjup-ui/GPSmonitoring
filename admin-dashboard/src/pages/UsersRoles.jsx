@@ -416,7 +416,7 @@ export default function UsersRoles() {
   const enabledFormPermCount = Object.values(form.permissions || {}).filter(Boolean).length;
 
   return (
-    <div style={{ padding: '24px', minHeight: '100vh', display: 'flex', flexDirection: 'column', gap: '24px' }}>
+    <div className="responsive-page" style={{ padding: '24px', minHeight: '100vh', display: 'flex', flexDirection: 'column', gap: '24px' }}>
 
       {/* Company Portal Context & Custom Permissions Banner */}
       <div style={{ ...cardStyle, display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 14 }}>
@@ -460,7 +460,7 @@ export default function UsersRoles() {
       </div>
 
       {/* Top KPI Cards */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: '16px' }}>
+      <div className="responsive-kpi-4" style={{ gap: '16px' }}>
         <div style={cardStyle}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
             <span style={{ fontSize: '12px', color: '#64748B', fontWeight: '700', letterSpacing: '0.5px' }}>COMPANY ACCOUNTS</span>
@@ -503,12 +503,12 @@ export default function UsersRoles() {
       </div>
 
       {/* Main Content Layout: Datatable Left + Telemetry Sidebar Right */}
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 340px', gap: '24px', alignItems: 'start' }}>
+      <div className="responsive-split-layout" style={{ '--sidebar-col': '340px', gap: '24px', alignItems: 'start' }}>
 
         {/* LEFT COLUMN: Search & Filter + Datatable */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-          <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
-            <div style={{ flex: 1, minWidth: 240, position: 'relative' }}>
+          <div className="responsive-toolbar" style={{ gap: 12 }}>
+            <div style={{ flex: 1, minWidth: 180, position: 'relative' }}>
               <Search size={18} style={{ position: 'absolute', left: 12, top: '50%', transform: 'translateY(-50%)', color: '#94A3B8' }} />
               <input
                 placeholder="Search company users by name, email, or position (e.g. HR, Manager)..."
@@ -858,7 +858,7 @@ export default function UsersRoles() {
       {/* Add / Edit Company User: User -> Position -> Custom Permissions Modal */}
       {modal && (
         <div style={{ position: 'fixed', inset: 0, background: 'rgba(15, 23, 42, 0.65)', backdropFilter: 'blur(2px)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 9999, padding: '24px 16px' }}>
-          <div style={{ background: 'white', borderRadius: 16, padding: 24, width: 640, maxWidth: '95vw', maxHeight: '88vh', overflowY: 'auto', boxShadow: '0 20px 60px rgba(0,0,0,0.22)', border: '1px solid #E2E8F0' }}>
+          <div className="responsive-modal-card" style={{ background: 'white', borderRadius: 16, padding: 24, width: 640, maxWidth: '95vw', maxHeight: '88vh', overflowY: 'auto', boxShadow: '0 20px 60px rgba(0,0,0,0.22)', border: '1px solid #E2E8F0' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 18 }}>
               <div>
                 <h3 style={{ fontSize: 17, fontWeight: 800, margin: 0, color: '#0F172A' }}>
@@ -873,7 +873,7 @@ export default function UsersRoles() {
               </button>
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14 }}>
+            <div className="responsive-form-grid-2" style={{ gap: 14 }}>
               <div>
                 <label style={{ fontSize: 12, fontWeight: 700, color: '#374151', display: 'block', marginBottom: 5 }}>Full Name *</label>
                 <input

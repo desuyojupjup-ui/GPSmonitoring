@@ -33,6 +33,7 @@ import { evaluateGeofence, parseRadius } from '../utils/geo';
 import { resolveShift, isScheduledShiftEnded, isMobileFieldEmployee } from '../utils/assignmentUtils';
 import { writeSecurityEvent } from './securityLogger';
 import travelMonitorService from './travelMonitorService';
+import { stopMonitoring as stopBackgroundMonitoring } from './backgroundMonitor';
 
 const ASG_LOG_SESSION_KEY = '@geostride_active_location_log_session';
 const PERIODIC_TIMER_MS = 60 * 1000;
@@ -46,6 +47,7 @@ class LocationLogService {
   constructor() {
     this.intervalId = null;
     this.locationHealthIntervalId = null;
+    this.shiftEndTimeoutId = null;
     this.locationWatcher = null;
     this.activeSession = null;
     this.isRecording = false;
@@ -61,6 +63,8 @@ class LocationLogService {
     this.monitoringStatus = {
       monitoringActive: false,
       monitoringEnded: false,
+      checkedOut: false,
+      trackingOffReason: null,
       shiftEndStr: null,
       locationUnavailable: false,
       reason: null,
@@ -108,8 +112,8 @@ class LocationLogService {
 
   /**
    * Check whether the active shift's monitoring period has ended.
-   * When it ends, stop GPS tracking & geofence monitoring cleanly without
-   * disabling Clock Out (Requirement 10).
+   * When it ends, automatically turn off GPS tracking, background monitoring,
+   * and geofence checks without disabling Clock Out (Requirement 10).
    */
   async enforceMonitoringPeriodWindow() {
     if (!this.isRecording || !this.activeSession) return false;
@@ -120,10 +124,44 @@ class LocationLogService {
       await this.stopPeriodicLogging({
         monitoringEnded: true,
         shiftEndStr: endCheck.shiftEndStr,
+        employee,
+        reason: 'shift_ended',
       });
       return true;
     }
     return false;
+  }
+
+  /**
+   * Schedule an exact timer so location tracking turns OFF immediately
+   * at the scheduled shift end timestamp (without waiting for the next poll tick).
+   */
+  scheduleShiftEndAutoStop(shiftEndDt, shiftEndStr) {
+    if (this.shiftEndTimeoutId) {
+      clearTimeout(this.shiftEndTimeoutId);
+      this.shiftEndTimeoutId = null;
+    }
+    if (!shiftEndDt || typeof shiftEndDt.getTime !== 'function') return;
+    const msUntilEnd = shiftEndDt.getTime() - Date.now();
+    if (msUntilEnd <= 0) {
+      this.enforceMonitoringPeriodWindow().catch(() => {});
+      return;
+    }
+    // Guard against JS setTimeout overflow (>24h shifts will still be caught by periodic checks)
+    const maxSafeDelay = 24 * 60 * 60 * 1000;
+    if (msUntilEnd <= maxSafeDelay) {
+      this.shiftEndTimeoutId = setTimeout(() => {
+        this.shiftEndTimeoutId = null;
+        if (this.isRecording && this.activeSession) {
+          this.stopPeriodicLogging({
+            monitoringEnded: true,
+            shiftEndStr: shiftEndStr || this.monitoringStatus.shiftEndStr,
+            employee: this.activeSession.employee,
+            reason: 'shift_ended',
+          }).catch(() => {});
+        }
+      }, msUntilEnd + 500);
+    }
   }
 
   /**
@@ -787,7 +825,7 @@ class LocationLogService {
   }
 
   async startPeriodicLogging({ employee, site, assignment, assignedSitesList = [], attendanceId, initialSiteVisits = null }) {
-    await this.stopPeriodicLogging();
+    await this.stopPeriodicLogging({ silent: true });
 
     // Requirement 10: Do not start active location monitoring if scheduled shift has already ended
     const shiftStr = resolveShift(assignment, employee);
@@ -796,11 +834,25 @@ class LocationLogService {
       this.emitStatus({
         monitoringActive: false,
         monitoringEnded: true,
+        checkedOut: false,
+        trackingOffReason: 'shift_ended',
         shiftEndStr: endCheck.shiftEndStr,
         locationUnavailable: false,
         reason: null,
         message: null,
       });
+      if (employee?.id && !String(employee.id).startsWith('emp_current')) {
+        updateDoc(doc(db, 'employees', employee.id), {
+          isLocationTrackingActive: false,
+          locationTrackingStatus: 'Off (Shift Ended)',
+          locationTrackingReason: `Location tracking automatically turned off after scheduled shift end (${endCheck.shiftEndStr || 'Scheduled End'})`,
+          locationTrackingStoppedAt: new Date().toISOString(),
+          locationUnavailableSince: null,
+          speed: 0,
+          lastActive: Date.now(),
+        }).catch(() => {});
+      }
+      await stopBackgroundMonitoring().catch(() => {});
       return;
     }
 
@@ -822,11 +874,26 @@ class LocationLogService {
     this.emitStatus({
       monitoringActive: true,
       monitoringEnded: false,
+      checkedOut: false,
+      trackingOffReason: null,
       shiftEndStr: endCheck.shiftEndStr,
       locationUnavailable: false,
       reason: null,
       message: null,
     });
+
+    if (employee?.id && !String(employee.id).startsWith('emp_current')) {
+      updateDoc(doc(db, 'employees', employee.id), {
+        isLocationTrackingActive: true,
+        locationTrackingStatus: 'Active',
+        locationTrackingReason: null,
+        locationTrackingStoppedAt: null,
+        lastActive: Date.now(),
+      }).catch(() => {});
+    }
+
+    // Automatically turn off location tracking at the exact scheduled shift end time
+    this.scheduleShiftEndAutoStop(endCheck.shiftEndDt, endCheck.shiftEndStr);
 
     await this.getResolvedSiteGeofence();
 
@@ -894,7 +961,20 @@ class LocationLogService {
     }, PERIODIC_TIMER_MS);
   }
 
-  async stopPeriodicLogging({ monitoringEnded = false, shiftEndStr = null } = {}) {
+  async stopPeriodicLogging({
+    monitoringEnded = false,
+    checkedOut = false,
+    shiftEndStr = null,
+    employee = null,
+    reason = null,
+    silent = false,
+  } = {}) {
+    const prevSession = this.activeSession;
+    const hadActiveSession = Boolean(this.isRecording || prevSession || this.locationWatcher || this.intervalId);
+    const targetEmp = employee || prevSession?.employee || null;
+    const targetAsg = prevSession?.assignment || null;
+    const targetSite = prevSession?.site || null;
+
     if (this.intervalId) {
       clearInterval(this.intervalId);
       this.intervalId = null;
@@ -903,6 +983,11 @@ class LocationLogService {
     if (this.locationHealthIntervalId) {
       clearInterval(this.locationHealthIntervalId);
       this.locationHealthIntervalId = null;
+    }
+
+    if (this.shiftEndTimeoutId) {
+      clearTimeout(this.shiftEndTimeoutId);
+      this.shiftEndTimeoutId = null;
     }
 
     if (this.locationWatcher) {
@@ -922,15 +1007,61 @@ class LocationLogService {
     this.currentSpeedMs = 0;
 
     travelMonitorService.stop();
+    await stopBackgroundMonitoring().catch(() => {});
+
+    const effectiveShiftEnd = shiftEndStr || this.monitoringStatus.shiftEndStr || null;
+    const trackingOffReason = checkedOut
+      ? 'checked_out'
+      : (monitoringEnded ? 'shift_ended' : (reason || (silent ? null : 'stopped')));
 
     this.emitStatus({
       monitoringActive: false,
       monitoringEnded: Boolean(monitoringEnded),
-      shiftEndStr: shiftEndStr || this.monitoringStatus.shiftEndStr,
+      checkedOut: Boolean(checkedOut),
+      trackingOffReason,
+      shiftEndStr: effectiveShiftEnd,
       locationUnavailable: false,
       reason: null,
       message: null,
     });
+
+    // Persist explicit tracking-off state to Firestore when stopping on Check-Out or Shift End
+    if (!silent && (checkedOut || monitoringEnded || hadActiveSession) && targetEmp?.id && !String(targetEmp.id).startsWith('emp_current')) {
+      const trackingStatusLabel = checkedOut
+        ? 'Off (Checked Out)'
+        : (monitoringEnded ? 'Off (Shift Ended)' : 'Off');
+      const trackingReasonText = checkedOut
+        ? 'Location tracking automatically turned off after check-out'
+        : (monitoringEnded
+          ? `Location tracking automatically turned off at shift end (${effectiveShiftEnd || 'Scheduled End'})`
+          : 'Location tracking turned off');
+
+      updateDoc(doc(db, 'employees', targetEmp.id), {
+        isLocationTrackingActive: false,
+        locationTrackingStatus: trackingStatusLabel,
+        locationTrackingReason: trackingReasonText,
+        locationTrackingStoppedAt: new Date().toISOString(),
+        locationUnavailableSince: null,
+        speed: 0,
+        lastActive: Date.now(),
+      }).catch(() => {});
+
+      if (monitoringEnded && hadActiveSession) {
+        const companyId = targetEmp?.companyId || targetAsg?.companyId || 'company_default';
+        addDoc(collection(db, 'ActivityLogs'), {
+          companyId,
+          employee_id: targetEmp.id,
+          employeeName: targetEmp.name || 'Employee',
+          site_id: targetSite?.id || targetAsg?.siteId || null,
+          siteName: targetSite?.name || targetAsg?.siteName || targetAsg?.site || targetEmp.assignedSite || 'Assigned Worksite',
+          action: 'Location Tracking Automatically Turned Off',
+          type: 'Location',
+          status: 'Normal',
+          details: `Shift ended (${effectiveShiftEnd || 'Scheduled End'}) — GPS location tracking stopped automatically`,
+          timestamp: serverTimestamp(),
+        }).catch(() => {});
+      }
+    }
 
     try {
       await AsyncStorage.removeItem(ASG_LOG_SESSION_KEY);
@@ -939,6 +1070,10 @@ class LocationLogService {
 
   isPeriodicLoggingActive() {
     return this.isRecording && (this.intervalId !== null || this.locationWatcher !== null);
+  }
+
+  isTrackingRequired() {
+    return this.isPeriodicLoggingActive();
   }
 }
 

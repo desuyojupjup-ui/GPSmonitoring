@@ -622,9 +622,12 @@ export default function AttendanceScreen({ navigation, route, user: propUser }) 
 
       let curCoords = { latitude: rec?.latitude || null, longitude: rec?.longitude || null };
       try {
-        const curLoc = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
-        if (curLoc?.coords) {
-          curCoords = { latitude: curLoc.coords.latitude, longitude: curLoc.coords.longitude };
+        const servicesOn = await Location.hasServicesEnabledAsync().catch(() => false);
+        if (servicesOn) {
+          const curLoc = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
+          if (curLoc?.coords) {
+            curCoords = { latitude: curLoc.coords.latitude, longitude: curLoc.coords.longitude };
+          }
         }
       } catch (_) {}
 
@@ -827,6 +830,18 @@ export default function AttendanceScreen({ navigation, route, user: propUser }) 
         }
       } catch (_) {}
 
+      // Automatically turn OFF all location tracking, GPS watchers & background monitoring immediately on Check-Out
+      try {
+        await schedulerStop().catch(() => {});
+        await travelMonitorService.clearPersistedVisits(rec?.id).catch(() => {});
+        await locationLogService.stopPeriodicLogging({
+          checkedOut: true,
+          shiftEndStr: lateOutInfo.shiftEndStr !== 'Flexible' ? lateOutInfo.shiftEndStr : null,
+          employee: emp,
+          reason: 'checked_out',
+        }).catch(() => {});
+      } catch (_) {}
+
       try {
         if (emp?.id && emp.id !== 'emp_fallback') {
           const empWorkType = (emp?.workType || emp?.employeeType || emp?.type || '').toString().toLowerCase();
@@ -836,6 +851,12 @@ export default function AttendanceScreen({ navigation, route, user: propUser }) 
           await updateDoc(doc(db, 'employees', emp.id), {
             status: finalStatus,
             attendanceStatus: isFixed ? 'Online' : 'Completed',
+            isLocationTrackingActive: false,
+            locationTrackingStatus: 'Off (Checked Out)',
+            locationTrackingReason: 'Location tracking automatically turned off after check-out',
+            locationTrackingStoppedAt: now.toISOString(),
+            locationUnavailableSince: null,
+            speed: 0,
             lastCheckOut: Date.now(),
             lastActive: Date.now(),
             isOnline: true
@@ -843,15 +864,6 @@ export default function AttendanceScreen({ navigation, route, user: propUser }) 
           presenceService.setCurrentStatus(finalStatus);
           presenceService.sendHeartbeat(true, finalStatus);
         }
-      } catch (_) {}
-
-      try {
-        await travelMonitorService.clearPersistedVisits(rec?.id).catch(() => {});
-        await locationLogService.stopPeriodicLogging().catch(() => {});
-      } catch (_) {}
-
-      try {
-        await schedulerStop().catch(() => {});
       } catch (_) {}
 
       if (earlyInfo.isEarly) {

@@ -311,7 +311,7 @@ export default function NotificationsPage() {
   const systemCount = notifs.filter(n => n.type === 'Alert' || n.type === 'System' || (n.sender || '').includes('System')).length;
 
   return (
-    <div style={{ padding: '24px', background: '#F8FAFC', minHeight: '100vh', display: 'flex', flexDirection: 'column', gap: '24px' }}>
+    <div className="responsive-page" style={{ padding: '24px', background: '#F8FAFC', minHeight: '100vh', display: 'flex', flexDirection: 'column', gap: '24px' }}>
       
       {/* PAGE HEADER */}
       <div style={{
@@ -340,7 +340,7 @@ export default function NotificationsPage() {
             <Bell size={24} color="white" />
           </div>
           <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
               <h1 style={{ fontSize: '20px', fontWeight: '800', color: '#0F172A', margin: 0 }}>System Notifications & Dispatch Center</h1>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, background: '#EFF6FF', border: '1px solid #BFDBFE', padding: '3px 9px', borderRadius: '12px' }}>
                 <span style={{ width: 6, height: 6, borderRadius: '50%', background: '#1E5ADB' }} />
@@ -439,7 +439,7 @@ export default function NotificationsPage() {
       </div>
 
       {/* KPI STATS CARDS */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '16px' }}>
+      <div className="responsive-kpi-5" style={{ gap: '16px' }}>
         <StatCard label="Total Notifications" value={totalCount} icon={Bell} color="#1E5ADB" bg="#EEF2FF" />
         <StatCard label="Unread Alerts" value={unreadCount} icon={Clock} color="#F59E0B" bg="#FFFBEB" />
         <StatCard label="AI Anomaly Alerts" value={anomalyCount} icon={ShieldAlert} color="#EF4444" bg="#FEF2F2" />

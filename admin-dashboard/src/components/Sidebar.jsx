@@ -3,7 +3,7 @@ import { NavLink } from 'react-router-dom';
 import {
   LayoutDashboard, Map, Users, MapPin, ClipboardList,
   CalendarCheck, FileBarChart2, Bell, Settings, ShieldCheck, ScrollText,
-  ScanLine, ShieldAlert, ShieldX, Clock, ChevronsLeft, ChevronsRight, Building2, Activity
+  ScanLine, ShieldAlert, ShieldX, Clock, ChevronsLeft, ChevronsRight, Building2, Activity, X
 } from 'lucide-react';
 import { isPathAllowedForUser, getRoleConfig, isDeveloper } from '../utils/roles';
 import { useCompany } from '../utils/companyContext';
@@ -47,21 +47,23 @@ export default function Sidebar({ collapsed, setCollapsed, mobileOpen, setMobile
   const brandLogoSrc = hasCustomLogo ? (companyLogoUrl || activeCompany?.logoUrl) : logoImage;
   const displayCompanyName = !devUser ? (activeCompany?.name || activeCompanyName || '') : '';
   const brandLogoAlt = displayCompanyName ? `${displayCompanyName} Logo` : 'SubAi Logo';
+  // On mobile slide-in drawer, always show expanded labels & brand even if desktop sidebar was collapsed
+  const isCompact = collapsed && !mobileOpen;
 
   return (
-    <aside className={`sidebar ${collapsed ? 'collapsed' : ''} ${mobileOpen ? 'mobile-open' : ''}`}>
+    <aside className={`sidebar ${isCompact ? 'collapsed' : ''} ${mobileOpen ? 'mobile-open' : ''}`}>
       {/* Logo, Company Name & Collapse Button Header */}
       <div className="sidebar-logo" style={{
         display: 'flex',
         alignItems: 'center',
-        justifyContent: collapsed ? 'center' : 'space-between',
-        gap: collapsed ? 0 : 8,
-        padding: collapsed ? '14px 8px' : '12px 10px 10px 14px',
+        justifyContent: isCompact ? 'center' : 'space-between',
+        gap: isCompact ? 0 : 8,
+        padding: isCompact ? '14px 8px' : '12px 10px 10px 14px',
         minHeight: 60,
         height: 'auto',
         position: 'relative'
       }}>
-        {!collapsed && (
+        {!isCompact && (
           devUser || !displayCompanyName ? (
             <img
               src={logoImage}
@@ -135,10 +137,18 @@ export default function Sidebar({ collapsed, setCollapsed, mobileOpen, setMobile
         >
           {collapsed ? <ChevronsRight size={16} /> : <ChevronsLeft size={16} />}
         </button>
+        <button
+          onClick={() => setMobileOpen?.(false)}
+          title="Close navigation menu"
+          aria-label="Close navigation menu"
+          className="sidebar-mobile-close"
+        >
+          <X size={16} />
+        </button>
       </div>
 
       {/* Role Indicator Badge */}
-      {!collapsed ? (
+      {!isCompact ? (
         <div style={{
           padding: '2px 18px 8px',
           display: 'flex',
@@ -175,11 +185,12 @@ export default function Sidebar({ collapsed, setCollapsed, mobileOpen, setMobile
             key={to}
             to={to}
             end={to === '/' || to === '/developer'}
-            title={collapsed ? label : undefined}
+            title={isCompact ? label : undefined}
+            onClick={() => setMobileOpen?.(false)}
             className={({ isActive }) => isActive ? 'nav-item active' : 'nav-item'}
           >
             <Icon size={17} />
-            {!collapsed && <span>{label}</span>}
+            {!isCompact && <span>{label}</span>}
           </NavLink>
         ))}
       </nav>

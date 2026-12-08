@@ -39,6 +39,7 @@ import AnomalyAlertsScreen from './src/screens/AnomalyAlertsScreen';
 
 import FloatingChatButton from './src/components/FloatingChatButton';
 import LocationRequiredModal from './src/components/LocationRequiredModal';
+import PrivacyNoticeModal from './src/components/PrivacyNoticeModal';
 
 const Stack = createNativeStackNavigator();
 const Tab = createBottomTabNavigator();
@@ -266,6 +267,7 @@ export default function App() {
       </NavigationContainer>
       {user && <FloatingChatButton user={user} />}
       {user && <LocationRequiredModal user={user} />}
+      {user && <PrivacyNoticeModal user={user} mode="gate" />}
     </View>
   );
 }

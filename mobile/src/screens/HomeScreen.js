@@ -229,6 +229,7 @@ export default function HomeScreen({ navigation, route, user: propUser }) {
   }, []);
 
   // ── Subscribe to Location Monitoring Status (Req 10 & 11) and Travel Monitor (Req 14) ──
+  const [, setShiftClockTick] = useState(0);
   useEffect(() => {
     const unsubMon = locationLogService.subscribeStatus((st) => {
       setMonitoringStatus(st);
@@ -236,9 +237,15 @@ export default function HomeScreen({ navigation, route, user: propUser }) {
     const unsubTravel = travelMonitorService.subscribe((ts) => {
       setTravelStatus(ts);
     });
+    // Live 15s shift-end clock tick so tracking auto-shuts off & UI updates right at shift end
+    const shiftTickTimer = setInterval(() => {
+      setShiftClockTick((t) => (t + 1) % 100000);
+      locationLogService.enforceMonitoringPeriodWindow().catch(() => {});
+    }, 15000);
     return () => {
       unsubMon();
       unsubTravel();
+      clearInterval(shiftTickTimer);
     };
   }, []);
 
@@ -987,9 +994,16 @@ export default function HomeScreen({ navigation, route, user: propUser }) {
             });
           }
         } else {
+          const isRecordCheckedOut = Boolean(
+            todayRecord && (todayRecord.timeIn || todayRecord.checkIn || todayRecord.check_in) &&
+            (todayRecord.timeOut || todayRecord.checkOut || todayRecord.check_out || todayRecord.status === 'Completed' || todayRecord.status === 'Late Checkout')
+          );
           presenceService.setCurrentStatus('Online');
-          if (locationLogService.isPeriodicLoggingActive()) {
-            locationLogService.stopPeriodicLogging();
+          if (locationLogService.isPeriodicLoggingActive() || isRecordCheckedOut) {
+            locationLogService.stopPeriodicLogging({
+              checkedOut: isRecordCheckedOut,
+              employee: employeeRef.current || employee,
+            });
           }
           if (isSchedulerActive()) {
             schedulerStop();
@@ -1505,9 +1519,12 @@ export default function HomeScreen({ navigation, route, user: propUser }) {
 
       let curCoords = { latitude: attendance.latitude || null, longitude: attendance.longitude || null };
       try {
-        const curLoc = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
-        if (curLoc?.coords) {
-          curCoords = { latitude: curLoc.coords.latitude, longitude: curLoc.coords.longitude };
+        const servicesOn = await Location.hasServicesEnabledAsync().catch(() => false);
+        if (servicesOn) {
+          const curLoc = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
+          if (curLoc?.coords) {
+            curCoords = { latitude: curLoc.coords.latitude, longitude: curLoc.coords.longitude };
+          }
         }
       } catch (_) {}
 
@@ -1562,26 +1579,39 @@ export default function HomeScreen({ navigation, route, user: propUser }) {
       await updateDoc(doc(db, 'Attendance', attendance.id), checkoutPayload);
       await setDoc(doc(db, 'attendance', attendance.id), checkoutPayload, { merge: true }).catch(() => {});
 
+      // Automatically turn OFF all location tracking, GPS watchers & background monitoring immediately on Check-Out
+      try {
+        await schedulerStop().catch(() => {});
+        currentAttendanceIdRef.current = null;
+        await travelMonitorService.clearPersistedVisits(attendance.id).catch(() => {});
+        await locationLogService.stopPeriodicLogging({
+          checkedOut: true,
+          shiftEndStr: lateOutInfo.shiftEndStr !== 'Flexible' ? lateOutInfo.shiftEndStr : null,
+          employee,
+          reason: 'checked_out',
+        }).catch(() => {});
+      } catch (_) {}
+
       if (hasIncompleteVisits) {
         const missedSummary = visitAudit.unvisitedSites.length > 0
           ? `Unvisited: ${visitAudit.unvisitedSites.join(', ')}`
           : `Incomplete: ${visitAudit.incompleteSites.join(', ')}`;
         Alert.alert(
           'Checked Out — Incomplete Site Visits',
-          `Check-out recorded (${visitAudit.completedCount}/${visitAudit.totalAssigned} assigned sites completed).\n\n${missedSummary}\n\nThis has been logged and reported to your administrator.`
+          `Check-out recorded (${visitAudit.completedCount}/${visitAudit.totalAssigned} assigned sites completed).\n\n${missedSummary}\n\nThis has been logged and reported to your administrator. Location tracking has been turned off.`
         );
       } else if (earlyInfo.isEarly) {
         Alert.alert(
           'Early Check-Out Recorded',
-          `You checked out ${earlyInfo.minutesEarly} min before your scheduled shift end (${earlyInfo.shiftEndStr}).`
+          `You checked out ${earlyInfo.minutesEarly} min before your scheduled shift end (${earlyInfo.shiftEndStr}). Location tracking has been automatically turned off.`
         );
       } else if (lateOutInfo.isLateOut) {
         Alert.alert(
           'Late Checkout Recorded',
-          `Scheduled End: ${lateOutInfo.shiftEndStr}\nActual Clock Out: ${now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true })}\nStatus: Late Checkout (+${lateOutInfo.minutesLateOut}m)`
+          `Scheduled End: ${lateOutInfo.shiftEndStr}\nActual Clock Out: ${now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true })}\nStatus: Late Checkout (+${lateOutInfo.minutesLateOut}m)\n\nLocation tracking is turned off.`
         );
       } else {
-        Alert.alert('Check Out Successful', 'Have a great day!');
+        Alert.alert('Check Out Successful', 'Location tracking has been automatically turned off. Have a great day!');
       }
 
       try {
@@ -1592,6 +1622,12 @@ export default function HomeScreen({ navigation, route, user: propUser }) {
           await updateDoc(doc(db, 'employees', employee.id), {
             status: finalStatus,
             attendanceStatus: finalAttendanceStatus,
+            isLocationTrackingActive: false,
+            locationTrackingStatus: 'Off (Checked Out)',
+            locationTrackingReason: 'Location tracking automatically turned off after check-out',
+            locationTrackingStoppedAt: now.toISOString(),
+            locationUnavailableSince: null,
+            speed: 0,
             lastCheckOut: Date.now(),
             lastActive: Date.now(),
             isOnline: true
@@ -1726,16 +1762,6 @@ export default function HomeScreen({ navigation, route, user: propUser }) {
       } catch (err) {
         console.warn('Check-out activity/anomaly log warning:', err);
       }
-
-      try {
-        await schedulerStop().catch(() => {});
-        currentAttendanceIdRef.current = null;
-      } catch (_) {}
-
-      try {
-        await travelMonitorService.clearPersistedVisits(attendance.id).catch(() => {});
-        await locationLogService.stopPeriodicLogging().catch(() => {});
-      } catch (_) {}
 
     } catch (e) {
       console.error(e);
@@ -2040,7 +2066,7 @@ export default function HomeScreen({ navigation, route, user: propUser }) {
           </TouchableOpacity>
         )}
 
-        {/* Requirement 10: Monitoring Window Ended Notice (Clock Out Remains Active) */}
+        {/* Requirement 10: Automatic Location Tracking Off at Shift End (Clock Out Remains Active) */}
         {isCheckedIn && !isCheckedOut && (monitoringStatus?.monitoringEnded || isShiftEndedNow) && (
           <View style={{
             flexDirection: 'row',
@@ -2053,11 +2079,34 @@ export default function HomeScreen({ navigation, route, user: propUser }) {
             marginBottom: 12,
             gap: 10
           }}>
-            <Ionicons name="time-outline" size={20} color="#1D4ED8" />
+            <Ionicons name="power-outline" size={20} color="#1D4ED8" />
             <View style={{ flex: 1 }}>
-              <Text style={{ fontSize: 12.5, fontWeight: '700', color: '#1E3A8A' }}>Monitoring Period Ended</Text>
+              <Text style={{ fontSize: 12.5, fontWeight: '700', color: '#1E3A8A' }}>Location Tracking Automatically Turned Off</Text>
               <Text style={{ fontSize: 11, color: '#1E40AF', marginTop: 2 }}>
-                Location tracking stopped after scheduled end ({shiftEndStatus.shiftEndStr}). Tap Check Out below to record your Late Checkout.
+                Shift ended at {shiftEndStatus.shiftEndStr}. GPS tracking has stopped automatically. Tap Check Out below to record your Late Checkout.
+              </Text>
+            </View>
+          </View>
+        )}
+
+        {/* Automatic Location Tracking Off Notice after Check-Out */}
+        {isCheckedOut && (
+          <View style={{
+            flexDirection: 'row',
+            alignItems: 'center',
+            backgroundColor: '#F0FDF4',
+            borderWidth: 1,
+            borderColor: '#BBF7D0',
+            borderRadius: 14,
+            padding: 12,
+            marginBottom: 12,
+            gap: 10
+          }}>
+            <Ionicons name="power-outline" size={20} color="#15803D" />
+            <View style={{ flex: 1 }}>
+              <Text style={{ fontSize: 12.5, fontWeight: '700', color: '#166534' }}>Location Tracking Off</Text>
+              <Text style={{ fontSize: 11, color: '#15803D', marginTop: 2 }}>
+                You have checked out for today — GPS location tracking has automatically turned off.
               </Text>
             </View>
           </View>

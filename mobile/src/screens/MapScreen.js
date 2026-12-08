@@ -6,6 +6,7 @@ import * as Location from 'expo-location';
 import { auth, db, collection, addDoc, serverTimestamp, getDocs, onSnapshot, ensureAuthenticatedSession, getCleanEmployeeEmail } from '../firebase';
 import { Ionicons } from '@expo/vector-icons';
 import { isAssignmentDatePassed, isAssignmentActiveToday, resolveShift, isAssignmentForEmployee, deduplicateAssignments } from '../utils/assignmentUtils';
+import locationLogService from '../services/locationLogService';
 
 function resolveSiteDetails(siteObj, targetSiteName, selectedAsg, emp = null) {
   if (!siteObj && !selectedAsg && (!targetSiteName || targetSiteName === 'Unassigned Site' || targetSiteName === 'Unassigned')) {
@@ -288,6 +289,14 @@ export default function MapScreen({ navigation, route, user: propUser }) {
   const [layerType, setLayerType] = useState('osm'); // osm, satellite, terrain
   const [showLayers, setShowLayers] = useState(false);
   const [isNavigating, setIsNavigating] = useState(false);
+  const [monitoringStatus, setMonitoringStatus] = useState(() => locationLogService.getMonitoringStatus());
+
+  useEffect(() => {
+    const unsub = locationLogService.subscribeStatus((st) => {
+      setMonitoringStatus(st || { monitoringActive: false });
+    });
+    return () => unsub();
+  }, []);
 
   const webViewRef = useRef(null);
   const locationSubscription = useRef(null);
@@ -635,8 +644,33 @@ export default function MapScreen({ navigation, route, user: propUser }) {
   }, [asgDocs, employee, currentEmail, sitesData]);
 
   // 3. Location Tracking & Distance Calculation
+  // Automatically stops hardware GPS watching on Check-Out or Shift End
+  const isTrackingActive = Boolean(monitoringStatus?.monitoringActive);
+  const isTrackingAutoOff = !isTrackingActive && Boolean(monitoringStatus?.checkedOut || monitoringStatus?.monitoringEnded);
+
   useEffect(() => {
     let cancelled = false;
+
+    const stopMapWatcher = () => {
+      if (locationSubscription.current) {
+        try {
+          locationSubscription.current.remove();
+        } catch (_) {}
+        locationSubscription.current = null;
+      }
+    };
+
+    // Never keep live GPS watcher running after Check-Out or Shift End
+    if (!isTrackingActive) {
+      stopMapWatcher();
+      if (isTrackingAutoOff) {
+        setLocationError(null);
+      }
+      return () => {
+        cancelled = true;
+        stopMapWatcher();
+      };
+    }
 
     (async () => {
       try {
@@ -671,7 +705,9 @@ export default function MapScreen({ navigation, route, user: propUser }) {
           }
         }
 
-        if (!cancelled) startTracking();
+        if (!cancelled && locationLogService.isPeriodicLoggingActive()) {
+          await startTracking();
+        }
       } catch (err) {
         if (!cancelled) {
           setLocationError('GPS error: ' + (err?.message || 'Location unavailable'));
@@ -681,13 +717,16 @@ export default function MapScreen({ navigation, route, user: propUser }) {
 
     return () => {
       cancelled = true;
-      if (locationSubscription.current) {
-        locationSubscription.current.remove();
-      }
+      stopMapWatcher();
     };
-  }, []);
+  }, [isTrackingActive, isTrackingAutoOff]);
 
   const startTracking = async () => {
+    if (locationSubscription.current) {
+      try { locationSubscription.current.remove(); } catch (_) {}
+      locationSubscription.current = null;
+    }
+    if (!locationLogService.isPeriodicLoggingActive()) return;
     locationSubscription.current = await Location.watchPositionAsync(
       {
         accuracy: Location.Accuracy.High,
@@ -695,6 +734,13 @@ export default function MapScreen({ navigation, route, user: propUser }) {
         distanceInterval: 10,
       },
       (newLoc) => {
+        if (!locationLogService.isPeriodicLoggingActive()) {
+          if (locationSubscription.current) {
+            try { locationSubscription.current.remove(); } catch (_) {}
+            locationSubscription.current = null;
+          }
+          return;
+        }
         setLocation(newLoc.coords);
         calculateDistance(newLoc.coords);
         const js = `if (window.updateUserLocation) { window.updateUserLocation(${newLoc.coords.latitude}, ${newLoc.coords.longitude}); } true;`;
@@ -833,6 +879,27 @@ export default function MapScreen({ navigation, route, user: propUser }) {
         <Text style={styles.headerTitle}>Live Map & Geofence</Text>
         <View style={styles.headerIcon} />
       </View>
+
+      {/* Automatic Location Tracking Off Banner (Check-Out or Shift End) */}
+      {isTrackingAutoOff && (
+        <View style={{
+          flexDirection: 'row',
+          alignItems: 'center',
+          backgroundColor: '#EFF6FF',
+          borderBottomWidth: 1,
+          borderBottomColor: '#BFDBFE',
+          paddingHorizontal: 14,
+          paddingVertical: 10,
+          gap: 8,
+        }}>
+          <Ionicons name="power-outline" size={18} color="#1D4ED8" />
+          <Text style={{ flex: 1, fontSize: 12, fontWeight: '600', color: '#1E3A8A' }}>
+            {monitoringStatus?.checkedOut
+              ? 'Location tracking automatically turned off after check-out.'
+              : `Location tracking automatically turned off — shift ended (${monitoringStatus?.shiftEndStr || 'Scheduled End'}).`}
+          </Text>
+        </View>
+      )}
 
       {/* GPS error banner if location permission denied */}
       {locationError && (

@@ -370,6 +370,21 @@ export function isAssignmentEnded(asg, now = new Date()) {
     return true;
   }
 
+  // Recurring Fixed Site workDays schedules do NOT expire after the first day unless an explicit endDate has passed
+  const isFixedAsg = String(asg.workType || '').toLowerCase().includes('fixed');
+  const workDays = asg.workDays || asg.effectiveWorkDays;
+  if (isFixedAsg && Array.isArray(workDays) && workDays.length > 0) {
+    const endDateRaw = asg.endDate || asg.untilDate;
+    if (endDateRaw) {
+      const endParts = getAssignmentScheduledDate({ assignDate: endDateRaw });
+      if (endParts) {
+        const endDt = new Date(endParts.year, endParts.month, endParts.day, 23, 59, 59, 999);
+        return now.getTime() >= endDt.getTime();
+      }
+    }
+    return false;
+  }
+
   const dateParts = getAssignmentScheduledDate(asg);
   if (!dateParts) return false;
 
@@ -464,13 +479,14 @@ export function resolveAssignmentStatus(asg, attendanceList = [], now = new Date
 const EMPTY = {
   empName: '',
   empId: '',
-  workType: 'Mobile Field Employee',
+  workType: 'Fixed Site Employee',
   site: '',
   assignedSites: [],
   assignDate: new Date().toISOString().split('T')[0],
   shiftStart: '08:00',
   shiftEnd: '17:00',
   shift: '08:00 AM - 05:00 PM',
+  workDays: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'],
   geofenceRadius: 100,
   locationSyncInterval: 30,
   estimatedTravelTimeMinutes: 30,
@@ -483,6 +499,7 @@ export function isFixedEmployeeAssignment(asg, employeesList = []) {
   if (!asg) return false;
   const asgWorkType = (asg.workType || '').toString().trim().toLowerCase();
   if (asgWorkType.includes('fixed')) return true;
+  if (asgWorkType.includes('mobile') || asgWorkType.includes('field')) return false;
 
   if (Array.isArray(employeesList) && employeesList.length > 0) {
     const asgId = (asg.empId || asg.employeeId || asg.employeeUid || '').toString().trim().toLowerCase();
@@ -520,6 +537,7 @@ export default function Assignments() {
   const [rawAttendance, setRawAttendance] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState('All'); // 'All' | 'Fixed Site Employee' | 'Mobile Field Employee'
   const [modal, setModal] = useState(false);
   const [form, setForm] = useState(EMPTY);
   const [editId, setEditId] = useState(null);
@@ -531,13 +549,18 @@ export default function Assignments() {
   const attendance = React.useMemo(() => rawAttendance.filter(matchesCompany), [rawAttendance, matchesCompany]);
   const scopedRawData = React.useMemo(() => rawData.filter(matchesCompany), [rawData, matchesCompany]);
 
-  // Only show Field Employee (Mobile Field Employee) assignments on the Assignments page;
-  // Fixed Site Employees have their assigned site configured directly on the Employees page.
-  const data = scopedRawData.filter(d => !isFixedEmployeeAssignment(d, employees));
+  // Unified Assignments: manage BOTH Fixed Site Employee and Mobile Field Employee assignments here
+  const data = scopedRawData;
+  const fixedEmployees = employees.filter(e => {
+    const wt = (e.workType || 'Fixed Site Employee').toString().trim().toLowerCase();
+    return !wt.includes('mobile') && !wt.includes('field');
+  });
   const fieldEmployees = employees.filter(e => {
     const wt = (e.workType || '').toString().trim().toLowerCase();
     return wt.includes('mobile') || wt.includes('field');
   });
+  const fixedAssignmentsCount = data.filter(d => isFixedEmployeeAssignment(d, employees)).length;
+  const mobileAssignmentsCount = data.length - fixedAssignmentsCount;
 
   // Pagination & Bulk Selection state
   const [page, setPage] = useState(1);
@@ -613,21 +636,6 @@ export default function Assignments() {
   const syncedAsgStatusRef = useRef(new Map());
   const syncedAlertsRef = useRef(new Set());
   const resolvedAlertsRef = useRef(new Set());
-  const cleanedFixedAsgRef = useRef(new Set());
-
-  // Automatically remove any stale Fixed Site Employee records from Assignments / assignments collections
-  // (without modifying the employee's assigned site on the Employees page)
-  useEffect(() => {
-    if (!rawData.length) return;
-    rawData.forEach(item => {
-      if (!item || !item.id || cleanedFixedAsgRef.current.has(item.id)) return;
-      if (isFixedEmployeeAssignment(item, employees)) {
-        cleanedFixedAsgRef.current.add(item.id);
-        deleteDoc(doc(db, 'Assignments', item.id)).catch(() => {});
-        deleteDoc(doc(db, 'assignments', item.id)).catch(() => {});
-      }
-    });
-  }, [rawData, employees]);
 
   // Background auto-sync & AI Anomaly Detection:
   // Evaluates assignments whose shift schedule has passed or is ongoing.
@@ -965,11 +973,18 @@ export default function Assignments() {
         ? { pct: dayShiftPct, label: 'Day Shift', color: '#F59E0B' }
         : { pct: customShiftPct, label: 'Flexible', color: '#10B981' };
 
-  const filtered = data.filter(d =>
-    (d.empName || '').toLowerCase().includes(search.toLowerCase()) ||
-    (d.site || '').toLowerCase().includes(search.toLowerCase()) ||
-    (resolveAssignmentStatus(d, attendance) || '').toLowerCase().includes(search.toLowerCase())
-  );
+  const filtered = data.filter(d => {
+    const isFixedRow = isFixedEmployeeAssignment(d, employees);
+    if (categoryFilter === 'Fixed Site Employee' && !isFixedRow) return false;
+    if (categoryFilter === 'Mobile Field Employee' && isFixedRow) return false;
+    const q = search.toLowerCase();
+    return (
+      (d.empName || '').toLowerCase().includes(q) ||
+      (d.site || '').toLowerCase().includes(q) ||
+      (isFixedRow ? 'fixed site' : 'mobile field').includes(q) ||
+      (resolveAssignmentStatus(d, attendance) || '').toLowerCase().includes(q)
+    );
+  });
 
   // Pagination metrics
   const totalItems = filtered.length;
@@ -1012,15 +1027,21 @@ export default function Assignments() {
           deleteDoc(doc(db, 'assignments', id)).catch(() => {})
         ]));
 
-        // Clear assignedSite on matching employee docs
+        // Clear assignedSite on matching employee docs when no other active assignment remains
+        const remainingIds = new Set(selectedIds);
         const empSnap = await getDocs(collection(db, 'employees')).catch(() => null);
         if (empSnap && !empSnap.empty) {
           for (const item of itemsToDelete) {
+            const hasAnotherActive = data.some(other =>
+              other && !remainingIds.has(other.id) &&
+              other.status !== 'Cancelled' && other.status !== 'Completed' &&
+              matchesAssignmentEmployee(item, other)
+            );
+            if (hasAnotherActive) continue;
             const empIdToClear = (item.employeeId || item.empId || item.employeeUid || '').toString().toLowerCase();
             const empNameToClear = (item.employeeName || item.empName || '').toLowerCase();
             for (const empDoc of empSnap.docs) {
               const ed = empDoc.data();
-              if ((ed.workType || 'Fixed Site Employee') === 'Fixed Site Employee') continue;
               const eId = (ed.idNum || ed.id || ed.uid || '').toString().toLowerCase();
               const eName = (ed.name || '').toLowerCase();
               const isMatch = (empIdToClear && eId && (eId === empIdToClear || eId.includes(empIdToClear))) ||
@@ -1029,7 +1050,11 @@ export default function Assignments() {
                 await updateDoc(doc(db, 'employees', empDoc.id), {
                   assignedSite: 'Unassigned',
                   assignedSiteId: '',
+                  assignedSites: [],
+                  assignedDestinations: [],
+                  destinationSchedule: [],
                   shift: 'Unassigned',
+                  workDays: [],
                   updatedAt: Date.now()
                 }).catch(() => {});
               }
@@ -1048,15 +1073,27 @@ export default function Assignments() {
 
   const location = useLocation();
 
-  const openAdd  = () => {
-    setForm({ ...EMPTY, assignDate: new Date().toISOString().split('T')[0] });
+  const openAdd  = (preferredCategory = null) => {
+    const defaultCategory = (preferredCategory === 'Fixed Site Employee' || preferredCategory === 'Mobile Field Employee')
+      ? preferredCategory
+      : (categoryFilter !== 'All' ? categoryFilter : 'Fixed Site Employee');
+    setForm({
+      ...EMPTY,
+      workType: defaultCategory,
+      geofenceRadius: defaultCategory === 'Fixed Site Employee' ? 20 : 100,
+      assignDate: new Date().toISOString().split('T')[0],
+    });
     setEditId(null);
     setModal(true);
   };
   const openEdit = (row) => {
+    const isFixedRow = isFixedEmployeeAssignment(row, employees);
     let sitesArray = Array.isArray(row.assignedSites) ? row.assignedSites : [];
     if (sitesArray.length === 0 && row.site) {
       sitesArray = row.site.split(',').map(s => s.trim()).filter(Boolean);
+    }
+    if (isFixedRow && sitesArray.length > 1) {
+      sitesArray = [sitesArray[0]];
     }
     const to24 = (t, fallback) => {
       if (!t) return fallback;
@@ -1072,15 +1109,20 @@ export default function Assignments() {
       return `${String(h).padStart(2, '0')}:${min}`;
     };
     const shiftParts = (row.shift || row.shiftTime || '').split(/\s*[-~]|(?:\s+to\s+)\s*/i).filter(Boolean);
+    const existingWorkDays = Array.isArray(row.workDays) && row.workDays.length > 0
+      ? row.workDays
+      : ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'];
     setForm({
       ...EMPTY,
       ...row,
+      workType: isFixedRow ? 'Fixed Site Employee' : 'Mobile Field Employee',
       assignedSites: sitesArray,
-      site: row.site || sitesArray.join(', '),
+      site: isFixedRow ? (sitesArray[0] || row.site || '') : (row.site || sitesArray.join(', ')),
+      workDays: existingWorkDays,
       assignDate: extractDateString(row.assignDate || row.scheduleDate || row.date) || new Date().toISOString().split('T')[0],
       shiftStart: to24(row.shiftStart || row.startTime || shiftParts[0], '08:00'),
       shiftEnd: to24(row.shiftEnd || row.endTime || shiftParts[1], '17:00'),
-      geofenceRadius: Number(row.geofenceRadius) || 100,
+      geofenceRadius: Number(row.geofenceRadius) || (isFixedRow ? 20 : 100),
       locationSyncInterval: Number(row.locationSyncInterval) || 30,
       estimatedTravelTimeMinutes: Number(row.estimatedTravelTimeMinutes) || 30,
       travelGracePeriodMinutes: Number(row.travelGracePeriodMinutes) || 15,
@@ -1118,25 +1160,34 @@ export default function Assignments() {
         await deleteDoc(doc(db, 'assignments', id)).catch(() => {});
 
         if (itemToDelete) {
-          const empIdToClear = (itemToDelete.employeeId || itemToDelete.empId || itemToDelete.employeeUid || '').toString().toLowerCase();
-          const empNameToClear = (itemToDelete.employeeName || itemToDelete.empName || '').toLowerCase();
-          const empSnap = await getDocs(collection(db, 'employees')).catch(() => null);
-          if (empSnap && !empSnap.empty) {
-            for (const empDoc of empSnap.docs) {
-              const ed = empDoc.data();
-              if ((ed.workType || 'Fixed Site Employee') === 'Fixed Site Employee') continue;
-              const eId = (ed.idNum || ed.id || ed.uid || '').toString().toLowerCase();
-              const eName = (ed.name || '').toLowerCase();
-              const isMatch = (empIdToClear && eId && (eId === empIdToClear || eId.includes(empIdToClear))) ||
-                              (empNameToClear && eName && (eName === empNameToClear || eName.includes(empNameToClear)));
-              if (isMatch) {
-                await updateDoc(doc(db, 'employees', empDoc.id), {
-                  assignedSite: 'Unassigned',
-                  assignedSiteId: '',
-                  assignedSites: [],
-                  shift: 'Unassigned',
-                  updatedAt: Date.now()
-                }).catch(() => {});
+          const hasAnotherActive = data.some(other =>
+            other && other.id !== id &&
+            other.status !== 'Cancelled' && other.status !== 'Completed' &&
+            matchesAssignmentEmployee(itemToDelete, other)
+          );
+          if (!hasAnotherActive) {
+            const empIdToClear = (itemToDelete.employeeId || itemToDelete.empId || itemToDelete.employeeUid || '').toString().toLowerCase();
+            const empNameToClear = (itemToDelete.employeeName || itemToDelete.empName || '').toLowerCase();
+            const empSnap = await getDocs(collection(db, 'employees')).catch(() => null);
+            if (empSnap && !empSnap.empty) {
+              for (const empDoc of empSnap.docs) {
+                const ed = empDoc.data();
+                const eId = (ed.idNum || ed.id || ed.uid || '').toString().toLowerCase();
+                const eName = (ed.name || '').toLowerCase();
+                const isMatch = (empIdToClear && eId && (eId === empIdToClear || eId.includes(empIdToClear))) ||
+                                (empNameToClear && eName && (eName === empNameToClear || eName.includes(empNameToClear)));
+                if (isMatch) {
+                  await updateDoc(doc(db, 'employees', empDoc.id), {
+                    assignedSite: 'Unassigned',
+                    assignedSiteId: '',
+                    assignedSites: [],
+                    assignedDestinations: [],
+                    destinationSchedule: [],
+                    shift: 'Unassigned',
+                    workDays: [],
+                    updatedAt: Date.now()
+                  }).catch(() => {});
+                }
               }
             }
           }
@@ -1150,22 +1201,58 @@ export default function Assignments() {
     }
   };
 
+  const handleCategoryChange = (nextCategory) => {
+    const isNextFixed = nextCategory === 'Fixed Site Employee';
+    setForm(prev => {
+      const currSites = Array.isArray(prev.assignedSites) && prev.assignedSites.length > 0
+        ? prev.assignedSites
+        : (prev.site ? prev.site.split(',').map(s => s.trim()).filter(Boolean) : []);
+      const nextSites = isNextFixed ? (currSites.length > 0 ? [currSites[0]] : []) : currSites;
+      const firstMatched = nextSites[0] ? sites.find(s => (s.name || s.id) === nextSites[0]) : null;
+      const siteRad = firstMatched?.radius ? (typeof firstMatched.radius === 'number' ? firstMatched.radius : parseInt(firstMatched.radius)) : null;
+      return {
+        ...prev,
+        workType: nextCategory,
+        assignedSites: nextSites,
+        site: isNextFixed ? (nextSites[0] || '') : nextSites.join(', '),
+        geofenceRadius: isNextFixed ? (siteRad || prev.geofenceRadius || 20) : (prev.geofenceRadius || 100),
+        workDays: Array.isArray(prev.workDays) && prev.workDays.length > 0 ? prev.workDays : ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'],
+      };
+    });
+  };
+
   const handleEmpSelect = (e) => {
     const empName = e.target.value;
-    const emp = fieldEmployees.find(em => em.name === empName) || employees.find(em => em.name === empName);
-    const defaultSites = Array.isArray(emp?.assignedSites) ? emp.assignedSites : (emp?.assignedSite ? emp.assignedSite.split(',').map(s => s.trim()).filter(Boolean) : []);
+    const emp = employees.find(em => em.name === empName);
+    const rawDefaultSites = Array.isArray(emp?.assignedSites) && emp.assignedSites.length > 0
+      ? emp.assignedSites
+      : (emp?.assignedSite && emp.assignedSite !== 'Unassigned' ? emp.assignedSite.split(',').map(s => s.trim()).filter(Boolean) : []);
 
-    setForm(prev => ({
-      ...prev,
-      empName: empName,
-      empId: emp?.idNum || emp?.id || '',
-      assignedSites: defaultSites.length ? defaultSites : (prev.assignedSites || []),
-      site: (defaultSites.length ? defaultSites : (prev.assignedSites || [])).join(', ')
-    }));
+    setForm(prev => {
+      const isFixedTarget = prev.workType === 'Fixed Site Employee';
+      const chosenSites = rawDefaultSites.length > 0
+        ? (isFixedTarget ? [rawDefaultSites[0]] : rawDefaultSites)
+        : (prev.assignedSites || []);
+      const empWorkDays = Array.isArray(emp?.workDays) && emp.workDays.length > 0
+        ? emp.workDays
+        : (prev.workDays && prev.workDays.length > 0 ? prev.workDays : ['Mon', 'Tue', 'Wed', 'Thu', 'Fri']);
+      return {
+        ...prev,
+        empName: empName,
+        empId: emp?.idNum || emp?.id || '',
+        empEmail: emp?.email || '',
+        assignedSites: chosenSites,
+        site: isFixedTarget ? (chosenSites[0] || '') : chosenSites.join(', '),
+        workDays: empWorkDays,
+      };
+    });
   };
 
   const handleSave = async () => {
-    if (!form.empName) return showToast('error', 'Missing Fields', 'Please select a field employee.');
+    if (!form.empName) return showToast('error', 'Missing Fields', 'Please select an employee.');
+
+    const isFixedAssignment = form.workType === 'Fixed Site Employee';
+    const targetWorkType = isFixedAssignment ? 'Fixed Site Employee' : 'Mobile Field Employee';
 
     const cleanFormName = (form.empName || '').trim().toLowerCase();
     const empToUpdate = employees.find(em => {
@@ -1185,47 +1272,58 @@ export default function Assignments() {
       return false;
     });
 
-    if (empToUpdate && (empToUpdate.workType || 'Fixed Site Employee') === 'Fixed Site Employee') {
-      return showToast('error', 'Field Employees Only', 'Fixed Site Employees already have their assigned site set on the Employees page.');
-    }
+    const previousWorkType = empToUpdate?.workType || 'Fixed Site Employee';
+    const workTypeSwitched = Boolean(empToUpdate && previousWorkType !== targetWorkType);
 
     let siteId = '';
     let siteName = form.site || '';
     let siteAddress = '';
     let latitude = null;
     let longitude = null;
-    let geofenceRadius = Number(form.geofenceRadius) || 100;
-    let assignedSitesList = (form.assignedSites && form.assignedSites.length > 0)
-      ? form.assignedSites
-      : (form.site ? form.site.split(',').map(s => s.trim()).filter(Boolean) : []);
+    let geofenceRadius = Number(form.geofenceRadius) || (isFixedAssignment ? 20 : 100);
+    let assignedSitesList = isFixedAssignment
+      ? (form.site ? [form.site.split(',')[0].trim()].filter(Boolean) : (form.assignedSites?.[0] ? [form.assignedSites[0]] : []))
+      : ((form.assignedSites && form.assignedSites.length > 0)
+          ? form.assignedSites
+          : (form.site ? form.site.split(',').map(s => s.trim()).filter(Boolean) : []));
 
     if (assignedSitesList.length === 0) {
-      return showToast('error', 'Missing Assigned Sites', 'Please select at least one worksite or destination for this assignment.');
+      return showToast(
+        'error',
+        'Missing Assigned Site',
+        isFixedAssignment
+          ? 'Please select an assigned worksite for this Fixed Site Employee.'
+          : 'Please select at least one worksite or destination for this Mobile Field Employee.'
+      );
     }
 
-    siteName = assignedSitesList.join(', ');
+    siteName = isFixedAssignment ? assignedSitesList[0] : assignedSitesList.join(', ');
     // Preserve admin's selected destination order for travel time sequencing
     const matchedSites = assignedSitesList
       .map(nameOrId => sites.find(s => (s.name || s.id) === nameOrId))
       .filter(Boolean);
 
-    const destinationSchedule = matchedSites.map((s, idx) => ({
-      order: idx + 1,
-      siteId: s.id,
-      name: s.name || s.id,
-      address: s.address || s.location || '',
-      latitude: Number(s.latitude ?? s.lat ?? 0) || null,
-      longitude: Number(s.longitude ?? s.lng ?? 0) || null,
-      radius: Number(String(s.geofenceRadius ?? s.radius ?? geofenceRadius).replace(/[^0-9.]/g, '')) || geofenceRadius,
-    }));
+    const destinationSchedule = isFixedAssignment
+      ? []
+      : matchedSites.map((s, idx) => ({
+          order: idx + 1,
+          siteId: s.id,
+          name: s.name || s.id,
+          address: s.address || s.location || '',
+          latitude: Number(s.latitude ?? s.lat ?? 0) || null,
+          longitude: Number(s.longitude ?? s.lng ?? 0) || null,
+          radius: Number(String(s.geofenceRadius ?? s.radius ?? geofenceRadius).replace(/[^0-9.]/g, '')) || geofenceRadius,
+        }));
 
     if (matchedSites.length > 0) {
-      siteId = matchedSites.map(s => s.id).join(', ');
-      siteAddress = matchedSites.map(s => s.address || s.location || s.name).join(' | ');
+      siteId = isFixedAssignment ? matchedSites[0].id : matchedSites.map(s => s.id).join(', ');
+      siteAddress = isFixedAssignment
+        ? (matchedSites[0].address || matchedSites[0].location || matchedSites[0].name)
+        : matchedSites.map(s => s.address || s.location || s.name).join(' | ');
       latitude = Number(matchedSites[0].latitude ?? matchedSites[0].lat) || null;
       longitude = Number(matchedSites[0].longitude ?? matchedSites[0].lng) || null;
       if (!form.geofenceRadius) {
-        geofenceRadius = Number(String(matchedSites[0].geofenceRadius ?? matchedSites[0].radius ?? 100).replace(/[^0-9.]/g, '')) || 100;
+        geofenceRadius = Number(String(matchedSites[0].geofenceRadius ?? matchedSites[0].radius ?? (isFixedAssignment ? 20 : 100)).replace(/[^0-9.]/g, '')) || (isFixedAssignment ? 20 : 100);
       }
     }
 
@@ -1284,6 +1382,10 @@ export default function Assignments() {
             status: requestedStatus,
           }, attendance);
 
+      const effectiveWorkDays = isFixedAssignment
+        ? (Array.isArray(form.workDays) && form.workDays.length > 0 ? form.workDays : ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'])
+        : [];
+
       const nowTs = Date.now();
       const finalForm = stampCompany({
         ...form,
@@ -1292,8 +1394,8 @@ export default function Assignments() {
         employeeUid: empToUpdate?.uid || empToUpdate?.id || '',
         employeeName: empToUpdate?.name || form.empName || '',
         employeeEmail: empToUpdate?.email || form.empEmail || '',
-        employeeType: empToUpdate?.employeeType || empToUpdate?.role || 'Mobile Field',
-        workType: 'Mobile Field Employee',
+        employeeType: targetWorkType,
+        workType: targetWorkType,
         empName: empToUpdate?.name || form.empName || '',
         empEmail: empToUpdate?.email || form.empEmail || '',
         empId: empToUpdate?.idNum || empToUpdate?.id || form.empId || '',
@@ -1301,7 +1403,7 @@ export default function Assignments() {
         siteName,
         site: siteName,
         assignedSites: assignedSitesList,
-        assignedDestinations: assignedSitesList,
+        assignedDestinations: isFixedAssignment ? [] : assignedSitesList,
         destinationSchedule,
         siteAddress,
         address: siteAddress,
@@ -1309,8 +1411,10 @@ export default function Assignments() {
         longitude,
         geofenceRadius,
         locationSyncInterval,
-        estimatedTravelTimeMinutes,
-        travelGracePeriodMinutes,
+        estimatedTravelTimeMinutes: isFixedAssignment ? null : estimatedTravelTimeMinutes,
+        travelGracePeriodMinutes: isFixedAssignment ? null : travelGracePeriodMinutes,
+        workDays: effectiveWorkDays,
+        schedule: isFixedAssignment ? `${computedShift} (${effectiveWorkDays.join(', ')})` : computedShift,
         scheduleDate: targetDateStr,
         assignDate: targetDateStr,
         startTime: sStartFormatted,
@@ -1364,7 +1468,13 @@ export default function Assignments() {
       if (editId) {
         await setDoc(doc(db, 'Assignments', editId), finalForm, { merge: true });
         await setDoc(doc(db, 'assignments', editId), { ...finalForm, id: editId, assignmentId: editId }, { merge: true }).catch(() => {});
-        showToast('success', 'Assignment Updated', 'Updated assignment synced to Cloud Firestore and mobile devices.');
+        showToast(
+          'success',
+          workTypeSwitched ? 'Assignment & Work Type Updated' : 'Assignment Updated',
+          workTypeSwitched
+            ? `${empToUpdate.name} automatically switched to ${targetWorkType} and synced in real time.`
+            : 'Updated assignment synced to Cloud Firestore and mobile devices.'
+        );
       } else {
         const nowStr = new Date().toLocaleString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: 'numeric', hour12: true });
         const newAsg = { ...finalForm, assignedAt: nowStr.replace(', ', '\n'), createdAt: nowTs };
@@ -1372,29 +1482,63 @@ export default function Assignments() {
         const newRef1 = await addDoc(collection(db, 'Assignments'), newAsg);
         await setDoc(doc(db, 'assignments', newRef1.id), { ...newAsg, id: newRef1.id, assignmentId: newRef1.id }, { merge: true }).catch(() => {});
         
-        showToast('success', 'Assignment Created', 'New assignment saved and synced in real time.');
+        showToast(
+          'success',
+          workTypeSwitched ? 'Assignment Created & Work Type Switched' : 'Assignment Created',
+          workTypeSwitched
+            ? `${empToUpdate.name} automatically switched to ${targetWorkType} and assigned in real time.`
+            : 'New assignment saved and synced in real time.'
+        );
       }
 
-      // Sync site assignment directly to matching employee profile in Firestore
+      // Sync site assignment & workType directly to matching employee profile in Firestore
+      // (Supports seamless one-step Fixed <-> Mobile switching without editing Employees page)
       if (empToUpdate?.id) {
-        const empUpdateData = {
-          workType: 'Mobile Field Employee',
-          geofenceStatus: null,
-          assignedSite: siteName,
-          assignedSiteId: siteId,
-          assignedSites: assignedSitesList,
-          assignedDestinations: assignedSitesList,
-          destinationSchedule,
-          geofenceRadius,
-          locationSyncInterval,
-          estimatedTravelTimeMinutes,
-          travelGracePeriodMinutes,
-          shift: computedShift,
-          shiftTime: computedShift,
-          assignmentUpdatedAt: nowTs,
-          updatedAt: nowTs,
-          ...(isRescheduledActive ? { lastCheckOut: null, attendanceStatus: 'Assigned' } : {}),
-        };
+        const empUpdateData = isFixedAssignment
+          ? {
+              workType: 'Fixed Site Employee',
+              employeeType: 'Fixed Site Employee',
+              assignedSite: siteName,
+              assignedSiteId: siteId,
+              assignedSites: assignedSitesList,
+              assignedDestinations: [],
+              destinationSchedule: [],
+              travelStatus: null,
+              geofenceRadius,
+              locationSyncInterval,
+              shiftStart: form.shiftStart || '08:00',
+              shiftEnd: form.shiftEnd || '17:00',
+              shift: computedShift,
+              shiftTime: computedShift,
+              workDays: effectiveWorkDays,
+              schedule: `${computedShift} (${effectiveWorkDays.join(', ')})`,
+              assignmentUpdatedAt: nowTs,
+              updatedAt: nowTs,
+              ...(isRescheduledActive ? { lastCheckOut: null, attendanceStatus: 'Assigned' } : {}),
+            }
+          : {
+              workType: 'Mobile Field Employee',
+              employeeType: 'Mobile Field Employee',
+              geofenceStatus: null,
+              assignedSite: siteName,
+              assignedSiteId: siteId,
+              assignedSites: assignedSitesList,
+              assignedDestinations: assignedSitesList,
+              destinationSchedule,
+              geofenceRadius,
+              locationSyncInterval,
+              estimatedTravelTimeMinutes,
+              travelGracePeriodMinutes,
+              shiftStart: form.shiftStart || '08:00',
+              shiftEnd: form.shiftEnd || '17:00',
+              shift: computedShift,
+              shiftTime: computedShift,
+              workDays: [],
+              schedule: computedShift,
+              assignmentUpdatedAt: nowTs,
+              updatedAt: nowTs,
+              ...(isRescheduledActive ? { lastCheckOut: null, attendanceStatus: 'Assigned' } : {}),
+            };
         await updateDoc(doc(db, 'employees', empToUpdate.id), empUpdateData).catch(console.warn);
       }
 
@@ -1429,12 +1573,64 @@ export default function Assignments() {
   return (
     <>
       <Toast toasts={toasts} />
-      <div className="page-body" style={{ display: 'grid', gridTemplateColumns: '1fr 320px', gap: 20, alignItems: 'flex-start' }}>
+      <div className="page-body responsive-split-layout" style={{ '--sidebar-col': '320px', gap: 20, alignItems: 'flex-start' }}>
         <div className="widget" style={{ padding: 0, overflow: 'hidden' }}>
+          {/* Category Filter Tabs: All / Fixed Site / Mobile Field */}
+          <div style={{ display: 'flex', gap: 8, padding: '14px 16px 10px', borderBottom: '1px solid #F1F5F9', background: '#FAFBFC', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between' }}>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              {[
+                { key: 'All', label: 'All Assignments', count: data.length, icon: ClipboardList, activeBg: '#1E5ADB', activeText: '#FFFFFF', inactiveBg: '#FFFFFF', inactiveBorder: '#E2E8F0' },
+                { key: 'Fixed Site Employee', label: 'Fixed Site', count: fixedAssignmentsCount, icon: Building2, activeBg: '#1E40AF', activeText: '#FFFFFF', inactiveBg: '#EFF6FF', inactiveBorder: '#BFDBFE' },
+                { key: 'Mobile Field Employee', label: 'Mobile Field', count: mobileAssignmentsCount, icon: Truck, activeBg: '#D97706', activeText: '#FFFFFF', inactiveBg: '#FFFBEB', inactiveBorder: '#FDE68A' },
+              ].map((tab) => {
+                const IconComp = tab.icon;
+                const isActive = categoryFilter === tab.key;
+                return (
+                  <button
+                    key={tab.key}
+                    type="button"
+                    onClick={() => { setCategoryFilter(tab.key); setPage(1); }}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 7,
+                      padding: '7px 13px',
+                      borderRadius: 10,
+                      border: isActive ? `1.5px solid ${tab.activeBg}` : `1px solid ${tab.inactiveBorder}`,
+                      background: isActive ? tab.activeBg : tab.inactiveBg,
+                      color: isActive ? tab.activeText : '#334155',
+                      fontSize: 12.5,
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                      transition: 'all 0.15s ease',
+                      boxShadow: isActive ? '0 2px 8px rgba(30, 64, 175, 0.18)' : 'none',
+                    }}
+                  >
+                    <IconComp size={14} />
+                    <span>{tab.label}</span>
+                    <span style={{
+                      fontSize: 11,
+                      fontWeight: 800,
+                      padding: '1px 7px',
+                      borderRadius: 20,
+                      background: isActive ? 'rgba(255,255,255,0.22)' : 'rgba(15,23,42,0.08)',
+                      color: isActive ? '#FFFFFF' : '#334155',
+                    }}>
+                      {tab.count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            <div style={{ fontSize: 11.5, color: '#64748B', fontWeight: 500 }}>
+              Manage Fixed &amp; Mobile deployments and switch work types in one place
+            </div>
+          </div>
+
           <div style={{ display: 'flex', gap: 12, padding: 16, borderBottom: '1px solid #F3F4F6', alignItems: 'center' }}>
             <div style={{ flex: 1, display: 'flex', alignItems: 'center', gap: 8, border: '1px solid #E5E7EB', borderRadius: 6, padding: '8px 12px' }}>
               <Search size={14} color="#9CA3AF" />
-              <input placeholder="Search by employee or site..." value={search} onChange={e => setSearch(e.target.value)} style={{ border: 'none', outline: 'none', width: '100%', fontSize: 13, color: '#374151' }} />
+              <input placeholder="Search by employee, category, or site..." value={search} onChange={e => setSearch(e.target.value)} style={{ border: 'none', outline: 'none', width: '100%', fontSize: 13, color: '#374151' }} />
             </div>
 
             {selectedIds.length > 0 && (
@@ -1460,7 +1656,7 @@ export default function Assignments() {
               </button>
             )}
 
-            <button onClick={openAdd} style={{ display: 'flex', alignItems: 'center', gap: 6, background: '#1E5ADB', color: 'white', border: 'none', borderRadius: 6, padding: '9px 16px', fontWeight: 600, fontSize: 13, cursor: 'pointer' }}>
+            <button onClick={() => openAdd()} style={{ display: 'flex', alignItems: 'center', gap: 6, background: '#1E5ADB', color: 'white', border: 'none', borderRadius: 6, padding: '9px 16px', fontWeight: 600, fontSize: 13, cursor: 'pointer' }}>
               <Plus size={14} /> New Assignment
             </button>
           </div>
@@ -1477,7 +1673,7 @@ export default function Assignments() {
                       style={{ cursor: 'pointer', accentColor: '#1E5ADB', width: 15, height: 15 }}
                     />
                   </th>
-                  {['EMPLOYEE','ASSIGNED SITE','SHIFT TIME','PRIORITY','STATUS','ASSIGNED ON','ACTIONS'].map(h => (
+                  {['EMPLOYEE','CATEGORY','ASSIGNED SITE','SHIFT TIME','PRIORITY','STATUS','ASSIGNED ON','ACTIONS'].map(h => (
                     <th key={h} style={{ padding: '12px 16px', textAlign: 'left', color: '#6B7280', fontWeight: 700, fontSize: 10, letterSpacing: '0.05em', whiteSpace: 'nowrap' }}>{h}</th>
                   ))}
                 </tr>
@@ -1485,6 +1681,7 @@ export default function Assignments() {
               <tbody>
                 {currentPageItems.map(row => {
                   const isSelected = selectedIds.includes(row.id);
+                  const isFixedRow = isFixedEmployeeAssignment(row, employees);
                   return (
                     <tr key={row.id} style={{ borderBottom: '1px solid #F3F4F6', background: isSelected ? '#EFF6FF' : 'transparent' }}>
                       <td style={{ padding: '12px 16px', textAlign: 'center' }}>
@@ -1497,8 +1694,8 @@ export default function Assignments() {
                       </td>
                       <td style={{ padding: '12px 16px', whiteSpace: 'nowrap' }}>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                          <div style={{ width: 36, height: 36, borderRadius: 8, background: '#EFF6FF', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#1E5ADB', flexShrink: 0 }}>
-                            <ClipboardList size={18} />
+                          <div style={{ width: 36, height: 36, borderRadius: 8, background: isFixedRow ? '#EFF6FF' : '#FFFBEB', display: 'flex', alignItems: 'center', justifyContent: 'center', color: isFixedRow ? '#1E5ADB' : '#D97706', flexShrink: 0 }}>
+                            {isFixedRow ? <Building2 size={18} /> : <Truck size={18} />}
                           </div>
                           <div>
                             <div style={{ fontWeight: 600, color: '#111827' }}>{row.empName}</div>
@@ -1506,12 +1703,29 @@ export default function Assignments() {
                           </div>
                         </div>
                       </td>
+                      <td style={{ padding: '12px 16px', whiteSpace: 'nowrap' }}>
+                        <span style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 5,
+                          padding: '4px 9px',
+                          borderRadius: 20,
+                          fontSize: 11,
+                          fontWeight: 700,
+                          background: isFixedRow ? '#EFF6FF' : '#FEF3C7',
+                          color: isFixedRow ? '#1E40AF' : '#92400E',
+                          border: isFixedRow ? '1px solid #BFDBFE' : '1px solid #FDE68A',
+                        }}>
+                          {isFixedRow ? <Building2 size={11} /> : <Truck size={11} />}
+                          {isFixedRow ? 'Fixed Site' : 'Mobile Field'}
+                        </span>
+                      </td>
                       <td style={{ padding: '12px 16px', color: '#374151', fontWeight: 600 }}>
                         {(() => {
                           const sitesList = Array.isArray(row.assignedSites) && row.assignedSites.length > 0
                             ? row.assignedSites
                             : (row.site ? row.site.split(',').map(s => s.trim()).filter(Boolean) : []);
-                          if (sitesList.length > 1) {
+                          if (!isFixedRow && sitesList.length > 1) {
                             return (
                               <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                                 <span style={{ fontSize: 10, fontWeight: 700, background: '#FEF3C7', color: '#92400E', padding: '2px 6px', borderRadius: 4, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
@@ -1524,7 +1738,14 @@ export default function Assignments() {
                           return <span style={{ whiteSpace: 'nowrap' }}>{row.site || '—'}</span>;
                         })()}
                       </td>
-                      <td style={{ padding: '12px 16px', color: '#6B7280', whiteSpace: 'nowrap' }}>{row.shift || '—'}</td>
+                      <td style={{ padding: '12px 16px', color: '#6B7280', whiteSpace: 'nowrap' }}>
+                        <div>{row.shift || '—'}</div>
+                        {isFixedRow && Array.isArray(row.workDays) && row.workDays.length > 0 && (
+                          <div style={{ fontSize: 10.5, color: '#1E5ADB', fontWeight: 600, marginTop: 2 }}>
+                            {row.workDays.join(', ')}
+                          </div>
+                        )}
+                      </td>
                       <td style={{ padding: '12px 16px', fontWeight: 700, color: PRIORITY_COLOR[row.priority] || '#374151', whiteSpace: 'nowrap' }}>{row.priority}</td>
                       <td style={{ padding: '12px 16px', whiteSpace: 'nowrap' }}>
                         {(() => {
@@ -1594,6 +1815,7 @@ export default function Assignments() {
                 {emptyRowsCount > 0 && Array.from({ length: emptyRowsCount }).map((_, idx) => (
                   <tr key={`empty-row-${idx}`} style={{ height: 38, borderBottom: '1px dashed #F8FAFC' }}>
                     <td style={{ padding: '8px 16px', color: '#E2E8F0', fontSize: 11, textAlign: 'center' }}>—</td>
+                    <td style={{ padding: '8px 16px', color: '#E2E8F0', fontSize: 11 }}>—</td>
                     <td style={{ padding: '8px 16px', color: '#E2E8F0', fontSize: 11 }}>—</td>
                     <td style={{ padding: '8px 16px', color: '#E2E8F0', fontSize: 11 }}>—</td>
                     <td style={{ padding: '8px 16px', color: '#E2E8F0', fontSize: 11 }}>—</td>
@@ -1942,13 +2164,89 @@ export default function Assignments() {
             <div style={{ padding: '22px 28px', display: 'flex', flexDirection: 'column', gap: 14, maxHeight: '72vh', overflowY: 'auto' }}>
 
               {(() => {
-                const selectedEmp = fieldEmployees.find(em => em.name === form.empName || (form.empId && (em.idNum === form.empId || em.id === form.empId)));
+                const isFixedCategory = form.workType === 'Fixed Site Employee';
+                const selectedEmp = employees.find(em => em.name === form.empName || (form.empId && (em.idNum === form.empId || em.id === form.empId)));
+                const selectedEmpWorkType = selectedEmp?.workType || 'Fixed Site Employee';
+                const willSwitchWorkType = Boolean(selectedEmp && selectedEmpWorkType !== form.workType);
                 return (
                   <>
-                    {/* Employee Selection */}
+                    {/* Assignment Category Selector (Fixed Site vs Mobile Field) */}
                     <div>
                       <label style={{ fontSize: 11, fontWeight: 700, color: '#475569', display: 'block', marginBottom: 6 }}>
-                        Select Field Employee *
+                        Assignment Category *
+                      </label>
+                      <div className="responsive-form-grid-2" style={{ gap: 10 }}>
+                        {[
+                          {
+                            value: 'Fixed Site Employee',
+                            title: 'Fixed Site Employee',
+                            subtitle: 'Single worksite, geofence & working days',
+                            icon: Building2,
+                            accent: '#1E5ADB',
+                            bg: '#EFF6FF',
+                            border: '#93C5FD',
+                          },
+                          {
+                            value: 'Mobile Field Employee',
+                            title: 'Mobile Field Employee',
+                            subtitle: 'Multi-site patrol, visits & travel time',
+                            icon: Truck,
+                            accent: '#D97706',
+                            bg: '#FFFBEB',
+                            border: '#FCD34D',
+                          },
+                        ].map((cat) => {
+                          const CatIcon = cat.icon;
+                          const active = form.workType === cat.value;
+                          return (
+                            <button
+                              key={cat.value}
+                              type="button"
+                              onClick={() => handleCategoryChange(cat.value)}
+                              style={{
+                                display: 'flex',
+                                alignItems: 'flex-start',
+                                gap: 10,
+                                padding: '11px 12px',
+                                borderRadius: 12,
+                                border: active ? `2px solid ${cat.accent}` : '1.5px solid #E2E8F0',
+                                background: active ? cat.bg : '#FFFFFF',
+                                cursor: 'pointer',
+                                textAlign: 'left',
+                                transition: 'all 0.15s ease',
+                              }}
+                            >
+                              <div style={{
+                                width: 32,
+                                height: 32,
+                                borderRadius: 9,
+                                background: active ? cat.accent : '#F1F5F9',
+                                color: active ? '#FFFFFF' : '#64748B',
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                flexShrink: 0,
+                              }}>
+                                <CatIcon size={16} />
+                              </div>
+                              <div style={{ minWidth: 0, flex: 1 }}>
+                                <div style={{ fontSize: 12.5, fontWeight: 800, color: active ? '#0F172A' : '#334155' }}>
+                                  {cat.title}
+                                </div>
+                                <div style={{ fontSize: 10.5, color: '#64748B', marginTop: 2, lineHeight: 1.35 }}>
+                                  {cat.subtitle}
+                                </div>
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Employee Selection (All Employees — supports seamless work type switching) */}
+                    <div>
+                      <label style={{ fontSize: 11, fontWeight: 700, color: '#475569', display: 'block', marginBottom: 6 }}>
+                        Select Employee *
                       </label>
                       <div style={{ position: 'relative' }}>
                         <User size={15} color="#94A3B8" style={{ position: 'absolute', left: 12, top: 12 }} />
@@ -1969,29 +2267,56 @@ export default function Assignments() {
                             cursor: 'pointer'
                           }}
                         >
-                          <option value="">— Select Field Employee —</option>
-                          {fieldEmployees.map(e => (
-                            <option key={e.id} value={e.name}>{e.name} ({e.email || 'Field Staff'})</option>
-                          ))}
+                          <option value="">— Select Employee —</option>
+                          {fixedEmployees.length > 0 && (
+                            <optgroup label="Fixed Site Employees">
+                              {fixedEmployees.map(e => (
+                                <option key={e.id} value={e.name}>{e.name} — Fixed Site ({e.email || 'Staff'})</option>
+                              ))}
+                            </optgroup>
+                          )}
+                          {fieldEmployees.length > 0 && (
+                            <optgroup label="Mobile Field Employees">
+                              {fieldEmployees.map(e => (
+                                <option key={e.id} value={e.name}>{e.name} — Mobile Field ({e.email || 'Field Staff'})</option>
+                              ))}
+                            </optgroup>
+                          )}
                         </select>
                       </div>
                       {form.empName && selectedEmp && (
-                        <div style={{ marginTop: 6, display: 'flex', alignItems: 'center', gap: 6 }}>
-                          <span style={{
-                            fontSize: 11,
-                            fontWeight: 700,
-                            padding: '3px 8px',
-                            borderRadius: 6,
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: 4,
-                            background: '#FEF3C7',
-                            color: '#92400E',
-                            border: '1px solid #FDE68A'
-                          }}>
-                            <Truck size={12} color="#D97706" />
-                            {selectedEmp.workType || 'Mobile Field Employee'}
-                          </span>
+                        <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                            <span style={{
+                              fontSize: 11,
+                              fontWeight: 700,
+                              padding: '3px 8px',
+                              borderRadius: 6,
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: 4,
+                              background: selectedEmpWorkType === 'Fixed Site Employee' ? '#EFF6FF' : '#FEF3C7',
+                              color: selectedEmpWorkType === 'Fixed Site Employee' ? '#1E40AF' : '#92400E',
+                              border: selectedEmpWorkType === 'Fixed Site Employee' ? '1px solid #BFDBFE' : '1px solid #FDE68A'
+                            }}>
+                              {selectedEmpWorkType === 'Fixed Site Employee' ? <Building2 size={12} color="#1E5ADB" /> : <Truck size={12} color="#D97706" />}
+                              Current: {selectedEmpWorkType}
+                            </span>
+                          </div>
+                          {willSwitchWorkType && (
+                            <div style={{
+                              background: '#EEF2FF',
+                              border: '1px solid #C7D2FE',
+                              borderRadius: 10,
+                              padding: '8px 11px',
+                              fontSize: 11.5,
+                              color: '#312E81',
+                              fontWeight: 600,
+                              lineHeight: 1.4,
+                            }}>
+                              Auto Work Type Switch: Saving this assignment will automatically switch <strong>{selectedEmp.name}</strong> from <strong>{selectedEmpWorkType}</strong> to <strong>{form.workType}</strong> — no need to edit the Employees page separately.
+                            </div>
+                          )}
                         </div>
                       )}
                     </div>
@@ -2023,121 +2348,203 @@ export default function Assignments() {
                       </div>
                     </div>
 
-                    {/* Assigned Site(s) Selection for Field Employee */}
-                    <div style={{ background: '#F8FAFC', borderRadius: 14, padding: 16, border: '1.5px solid #FDE68A' }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-                        <div style={{ fontSize: 12, fontWeight: 700, color: '#92400E', display: 'flex', alignItems: 'center', gap: 6 }}>
-                          <Truck size={15} color="#D97706" /> Assigned Site(s) (Field Patrol / Visit) *
-                        </div>
-                        <span style={{ fontSize: 11, fontWeight: 700, background: '#FEF3C7', color: '#92400E', padding: '2px 8px', borderRadius: 6 }}>
-                          {(form.assignedSites || []).length} Selected
-                        </span>
-                      </div>
-
-                      <p style={{ margin: '0 0 10px', fontSize: 11, color: '#64748B' }}>
-                        Select all worksites this mobile field employee is authorized to patrol or visit (can assign one or multiple sites):
-                      </p>
-
-                      <div style={{
-                        display: 'grid',
-                        gridTemplateColumns: 'repeat(auto-fill, minmax(190px, 1fr))',
-                        gap: 8,
-                        maxHeight: 180,
-                        overflowY: 'auto',
-                        padding: 8,
-                        background: '#FFFFFF',
-                        borderRadius: 10,
-                        border: '1px solid #E2E8F0'
-                      }}>
-                        {sites.length === 0 ? (
-                          <div style={{ fontSize: 12, color: '#94A3B8', padding: 12, gridColumn: '1 / -1', textAlign: 'center' }}>
-                            No sites configured in system yet.
+                    {/* Category-Specific Site Selection */}
+                    {isFixedCategory ? (
+                      <div style={{ background: '#F8FAFC', borderRadius: 14, padding: 16, border: '1.5px solid #BFDBFE', display: 'flex', flexDirection: 'column', gap: 12 }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                          <div style={{ fontSize: 12, fontWeight: 700, color: '#1E3A8A', display: 'flex', alignItems: 'center', gap: 6 }}>
+                            <Building2 size={15} color="#1E5ADB" /> Assigned Fixed Worksite *
                           </div>
-                        ) : (
-                          sites.map(s => {
-                            const siteName = s.name || s.id;
-                            const isSelected = (form.assignedSites || []).includes(siteName);
-                            return (
-                              <label
-                                key={s.id}
-                                style={{
-                                  display: 'flex',
-                                  alignItems: 'center',
-                                  gap: 8,
-                                  padding: '8px 10px',
-                                  borderRadius: 8,
-                                  border: isSelected ? '1.5px solid #D97706' : '1px solid #E2E8F0',
-                                  background: isSelected ? '#FFFBEB' : '#FFFFFF',
-                                  cursor: 'pointer',
-                                  transition: 'all 0.15s ease'
-                                }}
-                              >
-                                <input
-                                  type="checkbox"
-                                  checked={isSelected}
-                                  onChange={e => {
-                                    const current = form.assignedSites || [];
-                                    const next = e.target.checked
-                                      ? [...current, siteName]
-                                      : current.filter(n => n !== siteName);
-                                    setForm(p => ({
-                                      ...p,
-                                      assignedSites: next,
-                                      site: next.join(', ')
-                                    }));
-                                  }}
-                                  style={{ accentColor: '#D97706', width: 15, height: 15, cursor: 'pointer' }}
-                                />
-                                <div style={{ minWidth: 0, flex: 1 }}>
-                                  <div style={{ fontSize: 12, fontWeight: isSelected ? 700 : 500, color: isSelected ? '#92400E' : '#334155', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                                    {siteName}
-                                  </div>
-                                  <div style={{ fontSize: 10, color: '#94A3B8' }}>
-                                    {typeof s.radius === 'number' ? s.radius : (parseInt(s.radius) || 20)}m perimeter
-                                  </div>
-                                </div>
-                              </label>
-                            );
-                          })
-                        )}
-                      </div>
+                          <span style={{ fontSize: 10.5, fontWeight: 700, background: '#DBEAFE', color: '#1E40AF', padding: '2px 8px', borderRadius: 6 }}>
+                            Fixed Site Policy
+                          </span>
+                        </div>
 
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 10 }}>
-                        <span style={{ fontSize: 11, color: '#64748B' }}>
-                          ✓ Mobile employee can check in/out at any assigned site.
-                        </span>
-                        <div style={{ display: 'flex', gap: 8 }}>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const allNames = sites.map(s => s.name || s.id);
-                              setForm(p => ({
-                                ...p,
-                                assignedSites: allNames,
-                                site: allNames.join(', ')
-                              }));
-                            }}
-                            style={{ fontSize: 11, fontWeight: 600, color: '#1E5ADB', background: 'none', border: 'none', cursor: 'pointer', textDecoration: 'underline' }}
-                          >
-                            Select All
-                          </button>
-                          <span style={{ color: '#CBD5E1' }}>•</span>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setForm(p => ({
-                                ...p,
-                                assignedSites: [],
-                                site: ''
-                              }));
-                            }}
-                            style={{ fontSize: 11, fontWeight: 600, color: '#64748B', background: 'none', border: 'none', cursor: 'pointer', textDecoration: 'underline' }}
-                          >
-                            Clear All
-                          </button>
+                        <select
+                          value={form.site || form.assignedSites?.[0] || ''}
+                          onChange={e => {
+                            const selSite = e.target.value;
+                            const matched = sites.find(s => (s.name || s.id) === selSite);
+                            const rad = matched?.radius ? (typeof matched.radius === 'number' ? matched.radius : parseInt(matched.radius)) : null;
+                            setForm(p => ({
+                              ...p,
+                              site: selSite,
+                              assignedSites: selSite ? [selSite] : [],
+                              geofenceRadius: rad || p.geofenceRadius || 20,
+                            }));
+                          }}
+                          style={{
+                            width: '100%',
+                            padding: '10px 12px',
+                            borderRadius: 10,
+                            border: '1.5px solid #CBD5E1',
+                            fontSize: 13,
+                            background: '#FFFFFF',
+                            boxSizing: 'border-box',
+                            color: '#0F172A',
+                            fontWeight: 600,
+                            cursor: 'pointer'
+                          }}
+                        >
+                          <option value="">— Select Assigned Worksite —</option>
+                          {sites.map(s => (
+                            <option key={s.id} value={s.name || s.id}>
+                              {s.name || s.id} ({typeof s.radius === 'number' ? s.radius : (parseInt(s.radius) || 20)}m geofence)
+                            </option>
+                          ))}
+                        </select>
+
+                        <div>
+                          <label style={{ fontSize: 11, fontWeight: 700, color: '#475569', display: 'block', marginBottom: 6 }}>
+                            Scheduled Working Days
+                          </label>
+                          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, 1fr)', gap: 6 }}>
+                            {['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(day => {
+                              const isDayActive = Array.isArray(form.workDays) ? form.workDays.includes(day) : false;
+                              return (
+                                <button
+                                  key={day}
+                                  type="button"
+                                  onClick={() => {
+                                    setForm(p => {
+                                      const curr = Array.isArray(p.workDays) ? [...p.workDays] : ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'];
+                                      return { ...p, workDays: curr.includes(day) ? curr.filter(d => d !== day) : [...curr, day] };
+                                    });
+                                  }}
+                                  style={{
+                                    padding: '6px 0', borderRadius: 8, fontSize: 11, fontWeight: 700, cursor: 'pointer',
+                                    border: isDayActive ? '1.5px solid #1E5ADB' : '1px solid #E2E8F0',
+                                    background: isDayActive ? '#1E5ADB' : '#FFFFFF',
+                                    color: isDayActive ? '#FFFFFF' : '#475569',
+                                  }}
+                                >
+                                  {day}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        <div style={{ fontSize: 11, color: '#1E40AF' }}>
+                          ✓ Strict geofence boundary monitoring enforced for this fixed worksite during shift hours.
                         </div>
                       </div>
-                    </div>
+                    ) : (
+                      <div style={{ background: '#F8FAFC', borderRadius: 14, padding: 16, border: '1.5px solid #FDE68A' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                          <div style={{ fontSize: 12, fontWeight: 700, color: '#92400E', display: 'flex', alignItems: 'center', gap: 6 }}>
+                            <Truck size={15} color="#D97706" /> Assigned Site(s) (Field Patrol / Visit) *
+                          </div>
+                          <span style={{ fontSize: 11, fontWeight: 700, background: '#FEF3C7', color: '#92400E', padding: '2px 8px', borderRadius: 6 }}>
+                            {(form.assignedSites || []).length} Selected
+                          </span>
+                        </div>
+
+                        <p style={{ margin: '0 0 10px', fontSize: 11, color: '#64748B' }}>
+                          Select all worksites this mobile field employee is authorized to patrol or visit (can assign one or multiple sites):
+                        </p>
+
+                        <div style={{
+                          display: 'grid',
+                          gridTemplateColumns: 'repeat(auto-fill, minmax(190px, 1fr))',
+                          gap: 8,
+                          maxHeight: 180,
+                          overflowY: 'auto',
+                          padding: 8,
+                          background: '#FFFFFF',
+                          borderRadius: 10,
+                          border: '1px solid #E2E8F0'
+                        }}>
+                          {sites.length === 0 ? (
+                            <div style={{ fontSize: 12, color: '#94A3B8', padding: 12, gridColumn: '1 / -1', textAlign: 'center' }}>
+                              No sites configured in system yet.
+                            </div>
+                          ) : (
+                            sites.map(s => {
+                              const siteName = s.name || s.id;
+                              const isSelected = (form.assignedSites || []).includes(siteName);
+                              return (
+                                <label
+                                  key={s.id}
+                                  style={{
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    gap: 8,
+                                    padding: '8px 10px',
+                                    borderRadius: 8,
+                                    border: isSelected ? '1.5px solid #D97706' : '1px solid #E2E8F0',
+                                    background: isSelected ? '#FFFBEB' : '#FFFFFF',
+                                    cursor: 'pointer',
+                                    transition: 'all 0.15s ease'
+                                  }}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={isSelected}
+                                    onChange={e => {
+                                      const current = form.assignedSites || [];
+                                      const next = e.target.checked
+                                        ? [...current, siteName]
+                                        : current.filter(n => n !== siteName);
+                                      setForm(p => ({
+                                        ...p,
+                                        assignedSites: next,
+                                        site: next.join(', ')
+                                      }));
+                                    }}
+                                    style={{ accentColor: '#D97706', width: 15, height: 15, cursor: 'pointer' }}
+                                  />
+                                  <div style={{ minWidth: 0, flex: 1 }}>
+                                    <div style={{ fontSize: 12, fontWeight: isSelected ? 700 : 500, color: isSelected ? '#92400E' : '#334155', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                      {siteName}
+                                    </div>
+                                    <div style={{ fontSize: 10, color: '#94A3B8' }}>
+                                      {typeof s.radius === 'number' ? s.radius : (parseInt(s.radius) || 20)}m perimeter
+                                    </div>
+                                  </div>
+                                </label>
+                              );
+                            })
+                          )}
+                        </div>
+
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 10 }}>
+                          <span style={{ fontSize: 11, color: '#64748B' }}>
+                            ✓ Mobile employee marks Arrived/Departure inside each assigned site geofence.
+                          </span>
+                          <div style={{ display: 'flex', gap: 8 }}>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const allNames = sites.map(s => s.name || s.id);
+                                setForm(p => ({
+                                  ...p,
+                                  assignedSites: allNames,
+                                  site: allNames.join(', ')
+                                }));
+                              }}
+                              style={{ fontSize: 11, fontWeight: 600, color: '#1E5ADB', background: 'none', border: 'none', cursor: 'pointer', textDecoration: 'underline' }}
+                            >
+                              Select All
+                            </button>
+                            <span style={{ color: '#CBD5E1' }}>•</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setForm(p => ({
+                                  ...p,
+                                  assignedSites: [],
+                                  site: ''
+                                }));
+                              }}
+                              style={{ fontSize: 11, fontWeight: 600, color: '#64748B', background: 'none', border: 'none', cursor: 'pointer', textDecoration: 'underline' }}
+                            >
+                              Clear All
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    )}
                   </>
                 );
               })()}
@@ -2233,7 +2640,7 @@ export default function Assignments() {
               </div>
 
               {/* Geofence Radius, Location Sync Interval & Off-Site Travel Time Settings */}
-              <div style={{ background: '#F8FAFC', borderRadius: 12, padding: 14, border: '1px solid #E2E8F0', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+              <div className="responsive-form-grid-2" style={{ background: '#F8FAFC', borderRadius: 12, padding: 14, border: '1px solid #E2E8F0' }}>
                 <div>
                   <label style={{ fontSize: 11, fontWeight: 700, color: '#475569', display: 'block', marginBottom: 5 }}>
                     Geofence Radius (meters)
@@ -2262,36 +2669,40 @@ export default function Assignments() {
                     <option value={120}>Every 2 minutes</option>
                   </select>
                 </div>
-                <div>
-                  <label style={{ fontSize: 11, fontWeight: 700, color: '#475569', display: 'block', marginBottom: 5 }}>
-                    Est. Travel Time Between Sites (min)
-                  </label>
-                  <input
-                    type="number"
-                    min={5}
-                    max={360}
-                    value={form.estimatedTravelTimeMinutes ?? 30}
-                    onChange={e => setForm(p => ({ ...p, estimatedTravelTimeMinutes: Math.max(5, Number(e.target.value) || 30) }))}
-                    style={{ width: '100%', padding: '8px 12px', borderRadius: 10, border: '1.5px solid #E2E8F0', fontSize: 13, outline: 'none', background: '#FFFFFF', boxSizing: 'border-box', fontWeight: 600 }}
-                  />
-                </div>
-                <div>
-                  <label style={{ fontSize: 11, fontWeight: 700, color: '#475569', display: 'block', marginBottom: 5 }}>
-                    Travel Grace Period (min)
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    max={120}
-                    value={form.travelGracePeriodMinutes ?? 15}
-                    onChange={e => setForm(p => ({ ...p, travelGracePeriodMinutes: Math.max(0, Number(e.target.value) || 0) }))}
-                    style={{ width: '100%', padding: '8px 12px', borderRadius: 10, border: '1.5px solid #E2E8F0', fontSize: 13, outline: 'none', background: '#FFFFFF', boxSizing: 'border-box', fontWeight: 600 }}
-                  />
-                </div>
+                {form.workType !== 'Fixed Site Employee' && (
+                  <>
+                    <div>
+                      <label style={{ fontSize: 11, fontWeight: 700, color: '#475569', display: 'block', marginBottom: 5 }}>
+                        Est. Travel Time Between Sites (min)
+                      </label>
+                      <input
+                        type="number"
+                        min={5}
+                        max={360}
+                        value={form.estimatedTravelTimeMinutes ?? 30}
+                        onChange={e => setForm(p => ({ ...p, estimatedTravelTimeMinutes: Math.max(5, Number(e.target.value) || 30) }))}
+                        style={{ width: '100%', padding: '8px 12px', borderRadius: 10, border: '1.5px solid #E2E8F0', fontSize: 13, outline: 'none', background: '#FFFFFF', boxSizing: 'border-box', fontWeight: 600 }}
+                      />
+                    </div>
+                    <div>
+                      <label style={{ fontSize: 11, fontWeight: 700, color: '#475569', display: 'block', marginBottom: 5 }}>
+                        Travel Grace Period (min)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={120}
+                        value={form.travelGracePeriodMinutes ?? 15}
+                        onChange={e => setForm(p => ({ ...p, travelGracePeriodMinutes: Math.max(0, Number(e.target.value) || 0) }))}
+                        style={{ width: '100%', padding: '8px 12px', borderRadius: 10, border: '1.5px solid #E2E8F0', fontSize: 13, outline: 'none', background: '#FFFFFF', boxSizing: 'border-box', fontWeight: 600 }}
+                      />
+                    </div>
+                  </>
+                )}
               </div>
 
               {/* Priority & Status */}
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+              <div className="responsive-form-grid-2">
                 <div>
                   <label style={{ fontSize: 11, fontWeight: 700, color: '#475569', display: 'block', marginBottom: 6 }}>
                     Priority Level

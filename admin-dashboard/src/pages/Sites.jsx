@@ -371,14 +371,14 @@ export default function Sites() {
 
   return (
     <>
-      <div className="page-body" style={{ display: 'grid', gridTemplateColumns: '1fr 320px', gap: 20, alignItems: 'flex-start' }}>
+      <div className="page-body responsive-split-layout" style={{ '--sidebar-col': '320px', gap: 20, alignItems: 'flex-start' }}>
         
         {/* Left Column: Data Table */}
         <div className="widget" style={{ padding: 0, overflow: 'hidden' }}>
           
           {/* Table Toolbar */}
-          <div style={{ display: 'flex', gap: 12, padding: 16, borderBottom: '1px solid #F3F4F6', alignItems: 'center' }}>
-            <div style={{ flex: 1, display: 'flex', alignItems: 'center', gap: 8, border: '1px solid #E5E7EB', borderRadius: 6, padding: '8px 12px' }}>
+          <div className="responsive-toolbar" style={{ gap: 12, padding: 16, borderBottom: '1px solid #F3F4F6' }}>
+            <div style={{ flex: 1, minWidth: 180, display: 'flex', alignItems: 'center', gap: 8, border: '1px solid #E5E7EB', borderRadius: 6, padding: '8px 12px' }}>
               <Search size={14} color="#9CA3AF" />
               <input placeholder="Search by site name or address..." value={search} onChange={e => setSearch(e.target.value)} style={{ border: 'none', outline: 'none', width: '100%', fontSize: 13, color: '#374151' }} />
             </div>
@@ -913,10 +913,10 @@ export default function Sites() {
             </div>
 
             {/* Modal Body: Split Form & Map Layout */}
-            <div style={{ display: 'flex', height: 480 }}>
+            <div className="site-modal-split">
 
               {/* Form Controls Column */}
-              <div style={{ width: 440, padding: '24px 28px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 14, borderRight: '1px solid #F1F5F9' }}>
+              <div className="site-modal-form-col">
                 <div>
                   <label style={{ fontSize: 11, fontWeight: 700, color: '#475569', display: 'block', marginBottom: 6 }}>Site Name *</label>
                   <div style={{ position: 'relative' }}>
@@ -981,7 +981,7 @@ export default function Sites() {
                   )}
                 </div>
 
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                <div className="responsive-form-grid-2">
                   <div>
                     <label style={{ fontSize: 11, fontWeight: 700, color: '#475569', display: 'block', marginBottom: 6 }}>Latitude</label>
                     <div style={{ position: 'relative' }}>
@@ -1049,7 +1049,7 @@ export default function Sites() {
                     onChange={e => setForm(p => ({ ...p, radius: parseInt(e.target.value) || 20 }))}
                     style={{ width: '100%', accentColor: '#1E5ADB', cursor: 'pointer' }}
                   />
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(6, 1fr)', gap: 4, marginTop: 6 }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(62px, 1fr))', gap: 4, marginTop: 6 }}>
                     {[
                       { r: 20, label: '20m (Bldg)' },
                       { r: 50, label: '50m' },
@@ -1102,7 +1102,7 @@ export default function Sites() {
               </div>
 
               {/* Google Maps Styled Preview Column */}
-              <div style={{ flex: 1, background: '#F8FAFC', position: 'relative', display: 'flex', flexDirection: 'column' }}>
+              <div className="site-modal-map-col" style={{ background: '#F8FAFC', display: 'flex', flexDirection: 'column' }}>
                 
                 {/* Floating Google Maps Overlay Controls Header */}
                 <div style={{

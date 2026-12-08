@@ -587,10 +587,10 @@ export default function DelayReportList() {
   }, [selectedReport, locationLogs]);
 
   return (
-    <div style={{ padding: '24px', background: '#F8FAFC', minHeight: '100vh', display: 'flex', flexDirection: 'column', gap: '24px' }}>
+    <div className="responsive-page" style={{ padding: '24px', background: '#F8FAFC', minHeight: '100vh', display: 'flex', flexDirection: 'column', gap: '24px' }}>
       
       {/* Top Dynamic KPI Cards */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '16px' }}>
+      <div className="responsive-kpi-4" style={{ gap: '16px' }}>
         <div style={cardStyle}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
             <span style={{ fontSize: '12px', color: '#64748B', fontWeight: '700', letterSpacing: '0.5px' }}>SUBMITTED REPORTS</span>
@@ -633,14 +633,14 @@ export default function DelayReportList() {
       </div>
 
       {/* Main Content Layout: Datatable Left + Telemetry Sidebar Right */}
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 380px', gap: '24px', alignItems: 'start' }}>
+      <div className="responsive-split-layout" style={{ '--sidebar-col': '380px', gap: '24px', alignItems: 'start' }}>
         
         {/* LEFT COLUMN: Controls & Interactive Datatable */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
           
           {/* Search & Filter Controls */}
-          <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap', alignItems: 'center' }}>
-            <div style={{ position: 'relative', flex: 1, minWidth: '220px' }}>
+          <div className="responsive-toolbar" style={{ gap: '12px' }}>
+            <div style={{ position: 'relative', flex: 1, minWidth: '180px' }}>
               <Search size={18} style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)', color: '#94A3B8' }} />
               <input
                 type="text"

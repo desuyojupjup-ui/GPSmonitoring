@@ -886,8 +886,8 @@ export default function Attendance() {
     : (employees.length ? 100 : 0);
 
   return (
-    <div style={{ padding: 24, display: 'flex', flexDirection: 'column', gap: 24, background: '#F8FAFC', minHeight: '100vh' }}>
-      <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 12 }}>
+    <div className="responsive-page" style={{ padding: 24, display: 'flex', flexDirection: 'column', gap: 24, background: '#F8FAFC', minHeight: '100vh' }}>
+      <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 12, flexWrap: 'wrap' }}>
         <button style={{ display: 'flex', alignItems: 'center', gap: 8, background: 'white', border: '1px solid #E2E8F0', padding: '10px 16px', borderRadius: 8, color: '#475569', fontWeight: 600, fontSize: 13, cursor: 'pointer' }}>
           <Calendar size={16} color="#64748B" /> Today <ChevronDown size={14} />
         </button>
@@ -899,7 +899,7 @@ export default function Attendance() {
         </button>
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: 16 }}>
+      <div className="responsive-kpi-5" style={{ gap: 16 }}>
         {SUMMARY_METRICS.map((m, i) => (
           <div key={i} style={{ background: 'white', padding: '16px 20px', borderRadius: 14, boxShadow: '0 2px 8px rgba(0,0,0,0.06)', border: '1px solid #F1F5F9', display: 'flex', alignItems: 'center', gap: 16 }}>
             <div style={{ width: 52, height: 52, borderRadius: 14, background: m.bg, color: m.color, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>{m.icon}</div>
@@ -912,12 +912,12 @@ export default function Attendance() {
       </div>
 
       {/* ── Main Workspace Grid: Datatable on Left, 3 Charts Sidebar on Right ── */}
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 380px', gap: 24, alignItems: 'stretch' }}>
+      <div className="responsive-split-layout" style={{ '--sidebar-col': '380px', gap: 24, alignItems: 'stretch' }}>
         
         {/* Attendance Records Datatable (Left Column) */}
         <div style={{ background: 'white', padding: 0, borderRadius: 20, boxShadow: '0 4px 20px rgba(0,0,0,0.03)', border: '1px solid #F1F5F9', overflow: 'hidden', display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
           <div>
-            <div style={{ padding: '20px 24px', borderBottom: '1px solid #F1F5F9', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <div style={{ padding: '20px 24px', borderBottom: '1px solid #F1F5F9', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
               <div>
                 <h3 style={{ fontSize: 16, fontWeight: 800, color: '#0F172A', margin: 0 }}>Attendance Records</h3>
                 <div style={{ fontSize: 11, color: '#64748B', marginTop: 2 }}>Real-time check-in, check-out & verification telemetry</div>

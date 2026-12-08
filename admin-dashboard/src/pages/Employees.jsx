@@ -197,11 +197,11 @@ const EMPTY = {
   geofenceRadius: 100,
   assignedRoute: '',
   assignedDestinations: [],
-  shiftStart: '08:00',
-  shiftEnd: '17:00',
-  shift: '08:00 AM - 05:00 PM',
-  shiftTime: '08:00 AM - 05:00 PM',
-  workDays: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'],
+  shiftStart: '',
+  shiftEnd: '',
+  shift: '',
+  shiftTime: '',
+  workDays: [],
 };
 
 export const calculatePasswordStrength = (pass) => {
@@ -518,12 +518,14 @@ export default function Employees() {
     setForm({ 
       ...EMPTY, 
       username: '',
+      assignedSite: '',
       assignedSites: [],
-      shiftStart: '08:00',
-      shiftEnd: '17:00',
-      shift: '08:00 AM - 05:00 PM',
-      shiftTime: '08:00 AM - 05:00 PM',
-      workDays: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'],
+      assignedDestinations: [],
+      shiftStart: '',
+      shiftEnd: '',
+      shift: '',
+      shiftTime: '',
+      workDays: [],
     }); 
     setEditId(null); 
     setSaveError('');
@@ -605,33 +607,6 @@ export default function Employees() {
     }
   };
 
-  // Background cleanup for Fixed Site Employees (runs asynchronously AFTER modal closes so it never delays UI or causes false errors)
-  const cleanupFixedEmployeeAssignments = async ({ email, idNum, name }) => {
-    const collectionsToCheck = ['Assignments', 'assignments'];
-    const emailLower = safeStr(email).trim().toLowerCase();
-    const idLower = safeStr(idNum).trim().toLowerCase();
-    const nameLower = safeStr(name).trim().toLowerCase();
-    for (const colName of collectionsToCheck) {
-      try {
-        const snap = await getDocs(collection(db, colName));
-        for (const d of snap.docs) {
-          const data = d.data() || {};
-          const dEmail = safeStr(data.empEmail || data.employeeEmail).trim().toLowerCase();
-          const dId = safeStr(data.empId || data.employeeId).trim().toLowerCase();
-          const dName = safeStr(data.empName || data.employeeName).trim().toLowerCase();
-          const isMatch = (emailLower && dEmail === emailLower) ||
-                          (idLower && dId === idLower) ||
-                          (nameLower && dName === nameLower);
-          if (isMatch) {
-            await deleteDoc(doc(db, colName, d.id)).catch(() => {});
-          }
-        }
-      } catch (_) {
-        // Non-fatal: user may not have Assignments permission or collection may be empty
-      }
-    }
-  };
-
   const handleSave = async () => {
     // Synchronous double-submit guard so rapid clicks can never fire a second save that collides with the first
     if (savingRef.current || isSaving) return;
@@ -647,8 +622,6 @@ export default function Employees() {
     savingRef.current = true;
     setIsSaving(true);
     let savedSuccessfully = false;
-    let shouldCleanupFixed = false;
-    let cleanupTarget = null;
 
     try {
       const trimmedName = safeStr(form.name).trim();
@@ -672,16 +645,10 @@ export default function Employees() {
         return; // HARD ABORT — never proceed to Firestore write
       }
 
-      const isMobile = form.workType === 'Mobile Field Employee';
-      const isFixed = !isMobile;
+      const effectiveWorkType = form.workType === 'Mobile Field Employee'
+        ? 'Mobile Field Employee'
+        : 'Fixed Site Employee';
       const existing = editId ? liveRecords.find(e => e.id === editId) : null;
-
-      const sStartFormatted = to12hTime(form.shiftStart || '08:00');
-      const sEndFormatted = to12hTime(form.shiftEnd || '17:00');
-      const computedShift = `${sStartFormatted} - ${sEndFormatted}`;
-      const effectiveWorkDays = Array.isArray(form.workDays) && form.workDays.length > 0
-        ? form.workDays
-        : ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'];
 
       let createdUid = existing?.uid || null;
       if (form.password && trimmedEmail) {
@@ -693,6 +660,37 @@ export default function Employees() {
         }
       }
 
+      // Preserve existing site/schedule fields on edit (all site & shift deployment is managed on the Assignments page)
+      const preservedDeployment = existing
+        ? {
+            assignedSite: existing.assignedSite || '',
+            assignedSiteId: existing.assignedSiteId || '',
+            assignedSites: Array.isArray(existing.assignedSites) ? existing.assignedSites : [],
+            assignedDestinations: Array.isArray(existing.assignedDestinations) ? existing.assignedDestinations : [],
+            destinationSchedule: Array.isArray(existing.destinationSchedule) ? existing.destinationSchedule : [],
+            geofenceRadius: existing.geofenceRadius ?? form.geofenceRadius ?? 100,
+            shiftStart: existing.shiftStart || '',
+            shiftEnd: existing.shiftEnd || '',
+            shift: existing.shift || '',
+            shiftTime: existing.shiftTime || existing.shift || '',
+            workDays: Array.isArray(existing.workDays) ? existing.workDays : [],
+            schedule: existing.schedule || '',
+          }
+        : {
+            assignedSite: '',
+            assignedSiteId: '',
+            assignedSites: [],
+            assignedDestinations: [],
+            destinationSchedule: [],
+            geofenceRadius: effectiveWorkType === 'Fixed Site Employee' ? 20 : 100,
+            shiftStart: '',
+            shiftEnd: '',
+            shift: '',
+            shiftTime: '',
+            workDays: [],
+            schedule: '',
+          };
+
       const rawPayload = stampCompany({
         ...form,
         companyId: existing?.companyId || form.companyId || undefined,
@@ -700,18 +698,10 @@ export default function Employees() {
         email: trimmedEmail,
         username: trimmedUsername,
         idNum: trimmedIdNum,
+        workType: effectiveWorkType,
+        employeeType: effectiveWorkType,
         ...(createdUid ? { uid: createdUid } : {}),
-        assignedSites: isMobile ? (existing?.assignedSites || []) : (form.assignedSite ? [form.assignedSite] : []),
-        assignedSite: isMobile ? (existing?.assignedSite || '') : (form.assignedSite || ''),
-        assignedDestinations: isMobile ? (existing?.assignedDestinations || []) : [],
-        ...(isFixed ? {
-          shiftStart: form.shiftStart || '08:00',
-          shiftEnd: form.shiftEnd || '17:00',
-          shift: computedShift,
-          shiftTime: computedShift,
-          workDays: effectiveWorkDays,
-          schedule: `${computedShift} (${effectiveWorkDays.join(', ')})`,
-        } : {}),
+        ...preservedDeployment,
         updatedAt: Date.now(),
       });
 
@@ -741,12 +731,7 @@ export default function Employees() {
         setEditId(null);
         setForm(EMPTY);
         setSaveError('');
-        showToast('Employee Created', `${dataToSave.name} created successfully.`, 'success');
-      }
-
-      if (isFixed) {
-        shouldCleanupFixed = true;
-        cleanupTarget = { email: trimmedEmail, idNum: trimmedIdNum, name: dataToSave.name };
+        showToast('Employee Created', `${dataToSave.name} created. Assign worksite & shift in the Assignments page.`, 'success');
       }
     } catch (e) {
       console.warn('Save error:', e);
@@ -759,11 +744,6 @@ export default function Employees() {
       savingRef.current = false;
       setIsSaving(false);
     }
-
-    // Run optional Fixed Site Assignments cleanup asynchronously after modal has already closed
-    if (savedSuccessfully && shouldCleanupFixed && cleanupTarget) {
-      cleanupFixedEmployeeAssignments(cleanupTarget).catch(() => {});
-    }
   };
 
   const inputStyle = { width:'100%', padding:'9px 12px', borderRadius:8, border:'1px solid #E5E7EB', fontSize:13, outline:'none', fontFamily:'Inter,sans-serif', boxSizing:'border-box' };
@@ -775,7 +755,7 @@ export default function Employees() {
 
 
         {/* ── Work Type KPI Cards ── */}
-        <div style={{ display:'grid', gridTemplateColumns:'repeat(4,1fr)', gap:14, marginBottom:20 }}>
+        <div className="responsive-kpi-4" style={{ marginBottom: 20 }}>
           {[
             { label:'Fixed Site Employees',     value: fixedCount,    color:'#5B21B6', bg:'#EDE9FE', icon: Building2 },
             { label:'Mobile Field Employees',    value: mobileCount,   color:'#92400E', bg:'#FEF3C7', icon: Truck },
@@ -794,7 +774,7 @@ export default function Employees() {
           ))}
         </div>
 
-        <div style={{ display:'grid', gridTemplateColumns:'1fr 300px', gap:20, alignItems:'flex-start' }}>
+        <div className="responsive-split-layout" style={{ '--sidebar-col': '300px', gap: 20, alignItems: 'flex-start' }}>
 
           {/* Left: Data Table */}
           <div className="widget" style={{ padding:0, overflow:'hidden' }}>
@@ -1421,7 +1401,7 @@ export default function Employees() {
                 <div style={{ fontSize: 11.5, fontWeight: 800, color: '#1E5ADB', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: 10 }}>
                   1. Personal &amp; Role Information
                 </div>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '14px 18px', alignItems: 'start' }}>
+                <div className="responsive-form-grid-2" style={{ gap: '14px 18px', alignItems: 'start' }}>
                   <div>
                     <label style={{ fontSize: 11, fontWeight: 700, color: '#475569', display: 'block', marginBottom: 6 }}>Full Name *</label>
                     <div style={{ position: 'relative' }}>
@@ -1494,7 +1474,7 @@ export default function Employees() {
                 <div style={{ fontSize: 11.5, fontWeight: 800, color: '#1E5ADB', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: 10 }}>
                   2. Account Information &amp; Status
                 </div>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '14px 18px', alignItems: 'start' }}>
+                <div className="responsive-form-grid-2" style={{ gap: '14px 18px', alignItems: 'start' }}>
                   <div>
                     <label style={{ fontSize: 11, fontWeight: 700, color: '#475569', display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
                       <span>Email Address *</span>
@@ -1580,10 +1560,10 @@ export default function Employees() {
                 </div>
               </div>
 
-              {/* Section 3: Deployment Type, Worksite & Shift */}
-              <div style={{ borderTop: '1px solid #F1F5F9', paddingTop: 14, display: 'flex', flexDirection: 'column', gap: 14 }}>
+              {/* Section 3: Employee Work Type (Site & Shift Assignments Managed in Assignments Page) */}
+              <div style={{ borderTop: '1px solid #F1F5F9', paddingTop: 14, display: 'flex', flexDirection: 'column', gap: 12 }}>
                 <div style={{ fontSize: 11.5, fontWeight: 800, color: '#1E5ADB', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-                  3. Deployment Type &amp; Schedule
+                  3. Employee Work Type
                 </div>
 
                 <div>
@@ -1601,109 +1581,13 @@ export default function Employees() {
                   </select>
                 </div>
 
-                {form.workType === 'Fixed Site Employee' && (
-                  <div style={{ background: '#F8FAFC', borderRadius: 14, padding: 16, border: '1px solid #E2E8F0', display: 'flex', flexDirection: 'column', gap: 14 }}>
-                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14 }}>
-                      <div>
-                        <label style={{ fontSize: 11, fontWeight: 700, color: '#475569', display: 'block', marginBottom: 6 }}>Assigned Worksite</label>
-                        <select
-                          value={form.assignedSite || ''}
-                          onChange={e => {
-                            const selSite = e.target.value;
-                            const matched = sites.find(s => (s.name || s.id) === selSite);
-                            const rad = matched?.radius ? (typeof matched.radius === 'number' ? matched.radius : parseInt(matched.radius)) : 20;
-                            setForm(p => ({ ...p, assignedSite: selSite, assignedSites: selSite ? [selSite] : [], geofenceRadius: rad || p.geofenceRadius || 20 }));
-                          }}
-                          style={{ width: '100%', padding: '9px 12px', borderRadius: 10, border: '1.5px solid #E2E8F0', fontSize: 13, background: '#FFFFFF', boxSizing: 'border-box' }}
-                        >
-                          <option value="">— Select a Site —</option>
-                          {sites.map(s => <option key={s.id} value={s.name || s.id}>{s.name} ({typeof s.radius === 'number' ? s.radius : (parseInt(s.radius) || 20)}m)</option>)}
-                        </select>
-                      </div>
-
-                      <div>
-                        <label style={{ fontSize: 11, fontWeight: 700, color: '#475569', display: 'block', marginBottom: 6 }}>
-                          Geofence Radius: <strong style={{ color: '#1E5ADB' }}>{form.geofenceRadius || 20}m</strong>
-                        </label>
-                        <input
-                          type="range"
-                          min={20}
-                          max={1000}
-                          step={5}
-                          value={form.geofenceRadius || 20}
-                          onChange={e => setForm(p => ({ ...p, geofenceRadius: parseInt(e.target.value) || 20 }))}
-                          style={{ width: '100%', accentColor: '#1E5ADB', cursor: 'pointer' }}
-                        />
-                      </div>
-                    </div>
-
-                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14 }}>
-                      <div>
-                        <label style={{ fontSize: 11, fontWeight: 700, color: '#475569', display: 'block', marginBottom: 6 }}>Shift Start Time</label>
-                        <input
-                          type="time"
-                          value={form.shiftStart || '08:00'}
-                          onChange={e => {
-                            const val = e.target.value;
-                            setForm(p => {
-                              const sEnd = p.shiftEnd || '17:00';
-                              return { ...p, shiftStart: val, shift: `${to12hTime(val)} - ${to12hTime(sEnd)}`, shiftTime: `${to12hTime(val)} - ${to12hTime(sEnd)}` };
-                            });
-                          }}
-                          style={{ width: '100%', padding: '9px 12px', borderRadius: 10, border: '1.5px solid #E2E8F0', fontSize: 13, background: '#FFFFFF', boxSizing: 'border-box' }}
-                        />
-                      </div>
-                      <div>
-                        <label style={{ fontSize: 11, fontWeight: 700, color: '#475569', display: 'block', marginBottom: 6 }}>Shift End Time</label>
-                        <input
-                          type="time"
-                          value={form.shiftEnd || '17:00'}
-                          onChange={e => {
-                            const val = e.target.value;
-                            setForm(p => {
-                              const sStart = p.shiftStart || '08:00';
-                              return { ...p, shiftEnd: val, shift: `${to12hTime(sStart)} - ${to12hTime(val)}`, shiftTime: `${to12hTime(sStart)} - ${to12hTime(val)}` };
-                            });
-                          }}
-                          style={{ width: '100%', padding: '9px 12px', borderRadius: 10, border: '1.5px solid #E2E8F0', fontSize: 13, background: '#FFFFFF', boxSizing: 'border-box' }}
-                        />
-                      </div>
-                    </div>
-
-                    <div>
-                      <label style={{ fontSize: 11, fontWeight: 700, color: '#475569', display: 'block', marginBottom: 6 }}>Working Days</label>
-                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, 1fr)', gap: 6 }}>
-                        {['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(day => {
-                          const isDayActive = Array.isArray(form.workDays) ? form.workDays.includes(day) : false;
-                          return (
-                            <button
-                              key={day}
-                              type="button"
-                              onClick={() => {
-                                setForm(p => {
-                                  const curr = Array.isArray(p.workDays) ? [...p.workDays] : ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'];
-                                  return { ...p, workDays: curr.includes(day) ? curr.filter(d => d !== day) : [...curr, day] };
-                                });
-                              }}
-                              style={{
-                                padding: '6px 0', borderRadius: 8, fontSize: 11, fontWeight: 700, cursor: 'pointer',
-                                border: isDayActive ? '1.5px solid #1E5ADB' : '1px solid #E2E8F0',
-                                background: isDayActive ? '#1E5ADB' : '#FFFFFF',
-                                color: isDayActive ? '#FFFFFF' : '#475569',
-                              }}
-                            >
-                              {day}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
+                {form.workType === 'Mobile Field Employee' ? (
+                  <div style={{ background: '#FFFBEB', borderRadius: 12, padding: 13, border: '1px solid #FDE68A', fontSize: 12, color: '#78350F', lineHeight: 1.5 }}>
+                    <strong>Mobile Field Employee:</strong> Multi-site routes, travel time windows, and shift schedules are configured in the <strong>Assignments</strong> page under the <strong>Mobile Field</strong> category. You can also switch between Fixed and Mobile anytime directly inside Assignments.
                   </div>
-                )}
-
-                {form.workType === 'Mobile Field Employee' && (
-                  <div style={{ background: '#FFFBEB', borderRadius: 12, padding: 14, border: '1px solid #FDE68A', fontSize: 12, color: '#78350F' }}>
-                    <strong>Mobile Field Employee:</strong> Multi-destination routes, travel time windows, and shift dates are configured in the <strong>Assignments</strong> page.
+                ) : (
+                  <div style={{ background: '#EFF6FF', borderRadius: 12, padding: 13, border: '1px solid #BFDBFE', fontSize: 12, color: '#1E3A8A', lineHeight: 1.5 }}>
+                    <strong>Fixed Site Employee:</strong> Assigned worksite, geofence radius, shift hours, and working days are configured in the <strong>Assignments</strong> page under the <strong>Fixed Site</strong> category. You can also switch between Fixed and Mobile anytime directly inside Assignments.
                   </div>
                 )}
 

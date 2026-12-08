@@ -414,7 +414,7 @@ export default function Settings() {
   ];
 
   return (
-    <div style={{ padding: '24px', background: '#F8FAFC', minHeight: '100vh', display: 'flex', flexDirection: 'column', gap: '24px' }}>
+    <div className="responsive-page" style={{ padding: '24px', background: '#F8FAFC', minHeight: '100vh', display: 'flex', flexDirection: 'column', gap: '24px' }}>
       
       {/* Top Header Card & Quick System Status */}
       <div style={{
@@ -448,7 +448,7 @@ export default function Settings() {
           </div>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
           <button
             onClick={resetToDefaults}
             style={{
@@ -476,20 +476,17 @@ export default function Settings() {
       </div>
 
       {/* Main Grid Layout: Tabs + Active Content | Sidebar Status */}
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 340px', gap: '24px', alignItems: 'start' }}>
+      <div className="responsive-split-layout" style={{ '--sidebar-col': '340px', gap: '24px', alignItems: 'start' }}>
         
         {/* LEFT COLUMN: Navigation Tabs + Settings Form Card */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
           
           {/* Glassmorphic Tab Navigation Header */}
-          <div style={{
+          <div className="responsive-tabs-4" style={{
             background: '#FFFFFF',
             borderRadius: '16px',
             border: '1px solid #E2E8F0',
             padding: '8px',
-            display: 'grid',
-            gridTemplateColumns: 'repeat(4, 1fr)',
-            gap: '8px',
             boxShadow: '0 1px 3px rgba(0,0,0,0.04)'
           }}>
             {TABS.map(tab => {
@@ -873,7 +870,7 @@ export default function Settings() {
                 </div>
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
+              <div className="responsive-form-grid-2" style={{ gap: '16px' }}>
                 <div>
                   <label style={labelStyle}>First Name *</label>
                   <input
@@ -956,7 +953,7 @@ export default function Settings() {
                 </div>
               </div>
 
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '8px', paddingTop: '14px', borderTop: '1px solid #F1F5F9' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12, marginTop: '8px', paddingTop: '14px', borderTop: '1px solid #F1F5F9' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', color: '#10B981', fontWeight: '600' }}>
                   <ShieldCheck size={16} /> Identity broadcast enabled across portal
                 </div>
@@ -1010,7 +1007,7 @@ export default function Settings() {
                     </div>
                   </div>
 
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
+                  <div className="responsive-form-grid-2" style={{ gap: '16px' }}>
                     <div>
                       <label style={labelStyle}>New Password</label>
                       <div style={{ position: 'relative' }}>
@@ -1191,7 +1188,7 @@ export default function Settings() {
                 </div>
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
+              <div className="responsive-form-grid-2" style={{ gap: '16px' }}>
                 <div>
                   <label style={labelStyle}>Default Map Center Latitude</label>
                   <input

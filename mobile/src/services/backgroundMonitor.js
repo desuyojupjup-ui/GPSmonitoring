@@ -57,6 +57,11 @@ TaskManager.defineTask(TASK, async ({ data, error }) => {
 
   const ctx = await loadCtx();
   if (!ctx) return; // monitoring not active
+  // Automatically shut down background location tracking once scheduled shift ends
+  if (ctx.shiftEndMs && Date.now() >= Number(ctx.shiftEndMs)) {
+    await stopMonitoring();
+    return;
+  }
   const last = await loadLastFix();
 
   for (const loc of locations) {
@@ -190,8 +195,12 @@ TaskManager.defineTask(TASK, async ({ data, error }) => {
 });
 
 /** Begin background monitoring for the active shift. */
-export async function startMonitoring({ employee, site, deviceId }) {
+export async function startMonitoring({ employee, site, deviceId, shiftEndMs = null }) {
   try {
+    if (shiftEndMs && Date.now() >= Number(shiftEndMs)) {
+      await stopMonitoring();
+      return false;
+    }
     const { status } = await Location.requestBackgroundPermissionsAsync();
     if (status !== 'granted') {
       console.warn('[backgroundMonitor] background location not granted');
@@ -205,6 +214,7 @@ export async function startMonitoring({ employee, site, deviceId }) {
           employeeName: employee?.name,
           workType: employee?.workType || employee?.employeeType || employee?.type || 'Fixed Site Employee',
           deviceId,
+          shiftEndMs: shiftEndMs ? Number(shiftEndMs) : null,
           site: site
             ? { id: site.id, name: site.name, lat: site.lat, lng: site.lng, radius: site.radius, polygon: site.polygon }
             : null,

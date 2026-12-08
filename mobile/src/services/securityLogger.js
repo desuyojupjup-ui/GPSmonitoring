@@ -13,6 +13,18 @@ import { hasActiveShiftSchedule, isMobileFieldEmployee } from '../utils/assignme
 
 const C = SECURITY.COLLECTIONS;
 
+// ── Auto-sync allowlist for Fraud & Security ─────────────────────────────────
+// Only Fake GPS / mock location and VPN usage automatically sync into Fraud & Security.
+// All other AI anomalies stay in AI Anomalies unless an admin explicitly marks them as fraud.
+export const AUTO_FRAUD_SECURITY_EVENT_TYPES = new Set([
+  'FAKE_GPS_DETECTED',
+  'VPN_DETECTED',
+]);
+
+export function isAutoFraudSecurityEvent(eventType) {
+  return AUTO_FRAUD_SECURITY_EVENT_TYPES.has(String(eventType || '').trim().toUpperCase());
+}
+
 // ── Deduplication key — prevents identical events within a 60-second window ──
 const _recentEventKeys = new Map();
 function isDuplicate(key) {
@@ -206,7 +218,7 @@ export async function writeSecurityEvent(params) {
     severity: severity,
     confidence: confidence,
     status: 'Active',
-    isFraudAccusation: !isOperationalNonFraud,
+    isFraudAccusation: isAutoFraudSecurityEvent(eventType),
     description: description,
     location: locationStr,
 
@@ -291,34 +303,46 @@ export async function writeSecurityEvent(params) {
     createdAt: serverTimestamp(),
   });
 
-  // 3. Fraud Reports ONLY for genuine anti-spoofing / security violations (NEVER for GPS disabled or operational events)
+  // 3. Fraud & Security auto-sync ONLY for Fake GPS and VPN security violations.
+  //    General AI anomalies remain in AI Anomalies unless an admin explicitly marks them as fraud.
   if (!isOperationalNonFraud) {
-    await safeAdd(C.FRAUD_REPORTS, {
-      companyId,
-      employeeId: employee.id || null,
-      employeeName: employee.name || 'Employee',
-      employeeEmail: employee.email || null,
-      violationType: humanType,
-      eventType: eventType,
-      severity: severity,
-      status: 'pending_review',
-      description: description,
-      latitude: coords.latitude ?? null,
-      longitude: coords.longitude ?? null,
-      deviceId: deviceInfo.deviceId || null,
-      deviceModel: deviceInfo.model || null,
-      ipAddress: deviceInfo.ipAddress || null,
-      assignmentId: assignment.id || null,
-      siteId: assignment.siteId || null,
-      relatedAnomalyId: anomalyId,
-      resolved: false,
-      timestamp: serverTimestamp(),
-      createdAt: serverTimestamp(),
-    });
+    if (isAutoFraudSecurityEvent(eventType)) {
+      let securityEventId = null;
+      try {
+        securityEventId = await safeAdd(C.SECURITY_EVENTS, {
+          ...anomalyDoc,
+          status: 'pending_review',
+          relatedAnomalyId: anomalyId,
+          autoSyncedSecurityEvent: true,
+        });
+      } catch (_) {}
 
-    try {
-      await safeAdd(C.SECURITY_EVENTS, { ...anomalyDoc, relatedAnomalyId: anomalyId });
-    } catch (_) {}
+      await safeAdd(C.FRAUD_REPORTS, {
+        companyId,
+        employeeId: employee.id || null,
+        employeeName: employee.name || 'Employee',
+        employeeEmail: employee.email || null,
+        violationType: humanType,
+        eventType: eventType,
+        severity: severity,
+        status: 'pending_review',
+        description: description,
+        latitude: coords.latitude ?? null,
+        longitude: coords.longitude ?? null,
+        deviceId: deviceInfo.deviceId || null,
+        deviceModel: deviceInfo.model || null,
+        ipAddress: deviceInfo.ipAddress || null,
+        assignmentId: assignment.id || null,
+        siteId: assignment.siteId || null,
+        siteName: assignment.siteName || null,
+        relatedAnomalyId: anomalyId,
+        relatedSecurityEventId: securityEventId,
+        autoSyncedSecurityEvent: true,
+        resolved: false,
+        timestamp: serverTimestamp(),
+        createdAt: serverTimestamp(),
+      });
+    }
   }
 
   // 4. Persistent Admin Notification (with full metadata + companyId)
@@ -458,7 +482,7 @@ export function writeGeofenceEvent(report, type) {
 }
 
 export function writeFraudReport(report, category, detail) {
-  // Legacy wrapper — now also writes a security_events record
+  // Legacy wrapper — delegates to writeSecurityEvent so ONLY Fake GPS and VPN auto-sync to Fraud & Security
   const eventTypeMap = {
     vpn: 'VPN_DETECTED',
     mock: 'FAKE_GPS_DETECTED',
@@ -467,22 +491,12 @@ export function writeFraudReport(report, category, detail) {
     inactivity: 'LOCATION_FROZEN',
     site_exit: 'UNAUTHORIZED_LOCATION',
   };
-  writeSecurityEvent({
+  return writeSecurityEvent({
     eventType: eventTypeMap[category] || 'SUSPICIOUS_MOVEMENT',
     employee: { id: report.employeeId, name: report.employeeName },
     coords: { latitude: report.latitude, longitude: report.longitude, accuracy: report.accuracy },
     deviceInfo: { deviceId: report.deviceId, ipAddress: report.ipAddress },
     customDescription: detail,
-  });
-  return safeAdd(C.FRAUD_REPORTS, {
-    employee_id: report.employeeId,
-    employeeName: report.employeeName,
-    deviceId: report.deviceId,
-    category,
-    detail,
-    latitude: report.latitude,
-    longitude: report.longitude,
-    resolved: false,
   });
 }
 

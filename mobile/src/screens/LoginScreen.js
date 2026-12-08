@@ -36,6 +36,7 @@ import {
   cacheCompanyBranding,
 } from '../firebase';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import PrivacyNoticeModal from '../components/PrivacyNoticeModal';
 
 // Clears admin-owned cached collections so fresh data is fetched on login
 const clearStaleCache = async () => {
@@ -63,6 +64,7 @@ export default function LoginScreen({ navigation, route, onLogin: propOnLogin })
   const [showPassword, setShowPassword] = useState(false);
   const [rememberMe, setRememberMe] = useState(true);
   const [brandInfo, setBrandInfo] = useState(null);
+  const [showPrivacyModal, setShowPrivacyModal] = useState(false);
 
   // Load remembered email & cached company branding if previously stored
   useEffect(() => {
@@ -302,6 +304,9 @@ export default function LoginScreen({ navigation, route, onLogin: propOnLogin })
             companyId,
             name: resolvedCompanyName,
             logoUrl: compData.logoUrl || null,
+            ownerEmail: compData.ownerEmail || null,
+            dpoEmail: compData.dpoEmail || compData.ownerEmail || null,
+            retentionDays: Number(compData.retentionDays) || 90,
           });
         }
       } catch (_) {}
@@ -441,11 +446,27 @@ export default function LoginScreen({ navigation, route, onLogin: propOnLogin })
           {/* Footer */}
           <View style={styles.footer}>
             <Text style={styles.footerText}>
-              Authorized Employee Access • Fixed & Mobile Field Operations
+              Authorized Employee Access • Fixed &amp; Mobile Field Operations
             </Text>
+            <TouchableOpacity
+              onPress={() => setShowPrivacyModal(true)}
+              activeOpacity={0.7}
+              style={{ marginTop: 10, paddingVertical: 4, paddingHorizontal: 10 }}
+            >
+              <Text style={{ fontSize: 12, fontWeight: '700', color: '#1D68EE', textDecorationLine: 'underline' }}>
+                Terms of Use &amp; Privacy Notice
+              </Text>
+            </TouchableOpacity>
           </View>
         </ScrollView>
       </KeyboardAvoidingView>
+
+      <PrivacyNoticeModal
+        visible={showPrivacyModal}
+        onClose={() => setShowPrivacyModal(false)}
+        companyBranding={brandInfo}
+        mode="view"
+      />
     </View>
   );
 }

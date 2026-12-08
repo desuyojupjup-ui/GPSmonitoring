@@ -258,25 +258,41 @@ export default function AnomalyList() {
         window.dispatchEvent(new CustomEvent('subai_notifications_updated'));
       }
 
-      // If escalated to fraud, also create a record in fraud_reports collection
+      // If explicitly marked as fraudulent by admin, create a tagged record in fraud_reports (prevent duplicates)
       if (newStatus === 'Escalated to Fraud' && targetItem) {
-        await addDoc(collection(db, 'fraud_reports'), {
-          companyId: targetItem.companyId || DEFAULT_COMPANY_ID,
-          employeeId: targetItem.employeeId || null,
-          employeeName: targetItem.employeeName || 'Field Employee',
-          employeeEmail: targetItem.employeeEmail || null,
-          violationType: targetItem.type || 'Security Anomaly',
-          severity: targetItem.severity || 'High',
-          status: 'pending_review',
-          description: targetItem.description || 'Escalated from AI Anomaly Detection Center',
-          latitude: targetItem.latitude || null,
-          longitude: targetItem.longitude || null,
-          anomalyId: id,
-          resolved: false,
-          timestamp: serverTimestamp(),
-          createdAt: serverTimestamp(),
-        });
-        showToast('warning', 'Escalated to Fraud', 'Incident escalated to Fraud & Security.');
+        if (targetItem.status === 'Escalated to Fraud') {
+          showToast('info', 'Already Marked as Fraud', 'This anomaly is already listed in Fraud & Security.');
+        } else {
+          await addDoc(collection(db, 'fraud_reports'), {
+            companyId: targetItem.companyId || DEFAULT_COMPANY_ID,
+            employeeId: targetItem.employeeId || null,
+            employeeName: targetItem.employeeName || 'Field Employee',
+            employeeEmail: targetItem.employeeEmail || null,
+            employeeType: targetItem.employeeType || null,
+            violationType: targetItem.type || 'Security Anomaly',
+            eventType: targetItem.eventType || 'MANUAL_FRAUD_ESCALATION',
+            severity: targetItem.severity || 'High',
+            status: 'pending_review',
+            description: targetItem.description || 'Marked as fraudulent from AI Anomaly Detection Center',
+            siteName: targetItem.siteName || targetItem.location || null,
+            assignmentName: targetItem.assignmentName || null,
+            latitude: targetItem.latitude ?? null,
+            longitude: targetItem.longitude ?? null,
+            deviceModel: targetItem.deviceModel || targetItem.deviceInformation?.model || null,
+            ipAddress: targetItem.ipAddress || targetItem.deviceInformation?.ipAddress || null,
+            deviceInformation: targetItem.deviceInformation || null,
+            anomalyId: id,
+            markedAsFraud: true,
+            isManualFraudEscalation: true,
+            source: 'admin_manual_fraud',
+            escalatedBy: 'Admin',
+            escalatedAt: new Date().toISOString(),
+            resolved: false,
+            timestamp: serverTimestamp(),
+            createdAt: serverTimestamp(),
+          });
+          showToast('warning', 'Marked as Fraud', 'Incident added to Fraud & Security.');
+        }
       } else {
         showToast('success', 'Status Updated', `Anomaly marked as ${newStatus}.`);
       }
@@ -1085,10 +1101,19 @@ export default function AnomalyList() {
                 </button>
               )}
               <button
+                disabled={selectedAnomaly.status === 'Escalated to Fraud'}
                 onClick={() => handleAction(selectedAnomaly.id, 'Escalated to Fraud')}
-                style={{ padding: '10px', backgroundColor: '#EF4444', color: 'white', border: 'none', borderRadius: '8px', fontWeight: '600', cursor: 'pointer' }}
+                style={{
+                  padding: '10px',
+                  backgroundColor: selectedAnomaly.status === 'Escalated to Fraud' ? '#FCA5A5' : '#EF4444',
+                  color: 'white',
+                  border: 'none',
+                  borderRadius: '8px',
+                  fontWeight: '600',
+                  cursor: selectedAnomaly.status === 'Escalated to Fraud' ? 'not-allowed' : 'pointer'
+                }}
               >
-                Escalate to Fraud Report
+                {selectedAnomaly.status === 'Escalated to Fraud' ? '✓ Marked as Fraud' : 'Mark as Fraud (Send to Fraud & Security)'}
               </button>
               <button
                 onClick={() => handleAction(selectedAnomaly.id, 'Dismissed')}

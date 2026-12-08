@@ -8,6 +8,7 @@ import { auth, db, signOut, signInWithEmailAndPassword, updatePassword, EmailAut
 
 import DelayIncidentModal from '../components/DelayIncidentModal';
 import FacialVerificationModal from '../components/FacialVerificationModal';
+import PrivacyNoticeModal, { hasAcknowledgedPrivacyNotice } from '../components/PrivacyNoticeModal';
 import presenceService from '../services/presenceService';
 
 const AVATAR_PRESETS = [
@@ -83,6 +84,8 @@ export default function ProfileScreen({ navigation, route, user: propUser, onLog
   const [activeModal, setActiveModal] = useState(null);
   const [showDelayModal, setShowDelayModal] = useState(false);
   const [showFaceRegModal, setShowFaceRegModal] = useState(false);
+  const [showPrivacyModal, setShowPrivacyModal] = useState(false);
+  const [privacyAcknowledged, setPrivacyAcknowledged] = useState(false);
   const [showPasswordModal, setShowPasswordModal] = useState(false);
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
@@ -106,6 +109,14 @@ export default function ProfileScreen({ navigation, route, user: propUser, onLog
     const unsubBrand = subscribeToCompanyBranding(currentCompanyId, setCompanyBranding);
     return () => unsubBrand();
   }, [currentCompanyId]);
+
+  useEffect(() => {
+    const targetUser = employee || propUser || route?.params?.user || (currentEmail ? { email: currentEmail } : null);
+    if (!targetUser) return;
+    hasAcknowledgedPrivacyNotice(targetUser).then((acked) => {
+      setPrivacyAcknowledged(Boolean(acked));
+    }).catch(() => {});
+  }, [employee?.id, employee?.email, employee?.privacyNoticeAcknowledged, currentEmail]);
   const formattedEmailName = currentEmail ? currentEmail.split('@')[0].split('.').map(p => p.charAt(0).toUpperCase() + p.slice(1)).join(' ') : '';
   const displayName = employee?.name || propUser?.name || route?.params?.user?.name || formattedEmailName || 'Employee';
 
@@ -187,6 +198,7 @@ export default function ProfileScreen({ navigation, route, user: propUser, onLog
         profilePic: empData.profilePic,
         faceRegistered: Boolean(empData.faceRegistered),
         faceRegisteredAt: empData.faceRegisteredAt || null,
+        privacyNoticeAcknowledged: Boolean(empData.privacyNoticeAcknowledged),
       });
       if (empKey !== lastEmpKeyRef.current) {
         lastEmpKeyRef.current = empKey;
@@ -284,6 +296,8 @@ export default function ProfileScreen({ navigation, route, user: propUser, onLog
       setShowPasswordModal(true);
     } else if (title === 'Help & Feedback') {
       setActiveModal('support');
+    } else if (title === 'Terms of Use & Privacy Notice') {
+      setShowPrivacyModal(true);
     } else if (title === 'App Version') {
       Alert.alert('App Update', 'GeoStride Mobile V2.0.8 is currently up to date.');
     }
@@ -763,6 +777,33 @@ export default function ProfileScreen({ navigation, route, user: propUser, onLog
               <Text style={[styles.menuItemTitle, isDarkMode && styles.darkText]}>Help & Feedback</Text>
             </View>
             <Ionicons name="chevron-forward" size={18} color="#94A3B8" />
+          </TouchableOpacity>
+
+          {/* Item 2b: Terms of Use & Privacy Notice (Blue/Shield) */}
+          <TouchableOpacity 
+            style={[styles.menuRowItem, isDarkMode && styles.darkBorder]} 
+            onPress={() => handleMenuPress('Terms of Use & Privacy Notice')}
+            activeOpacity={0.7}
+          >
+            <View style={styles.menuItemLeft}>
+              <View style={[styles.iconBadge, { backgroundColor: '#DBEAFE' }]}>
+                <Ionicons name="document-text-outline" size={18} color="#1D4ED8" />
+              </View>
+              <Text style={[styles.menuItemTitle, isDarkMode && styles.darkText]}>Terms of Use &amp; Privacy Notice</Text>
+            </View>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              {privacyAcknowledged && (
+                <View style={{
+                  backgroundColor: '#D1FAE5',
+                  paddingHorizontal: 8,
+                  paddingVertical: 2,
+                  borderRadius: 10,
+                }}>
+                  <Text style={{ fontSize: 10.5, fontWeight: '700', color: '#065F46' }}>Acknowledged</Text>
+                </View>
+              )}
+              <Ionicons name="chevron-forward" size={18} color="#94A3B8" />
+            </View>
           </TouchableOpacity>
 
           {/* Item 3: App Version (Blue with version tag V2.0.8) */}
@@ -1298,6 +1339,15 @@ export default function ProfileScreen({ navigation, route, user: propUser, onLog
         onFaceRegistered={(info) => {
           setEmployee(prev => prev ? { ...prev, ...info } : prev);
         }}
+      />
+
+      <PrivacyNoticeModal
+        visible={showPrivacyModal}
+        onClose={() => setShowPrivacyModal(false)}
+        onAcknowledged={() => setPrivacyAcknowledged(true)}
+        user={employee || propUser || route?.params?.user}
+        companyBranding={companyBranding}
+        mode="view"
       />
     </View>
   );

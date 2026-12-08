@@ -491,23 +491,39 @@ function DashboardDrilldownModal({
       }
 
       if (newStatus === 'Escalated to Fraud' && targetItem) {
-        await addDoc(collection(db, 'fraud_reports'), {
-          companyId: targetItem.companyId || DEFAULT_COMPANY_ID,
-          employeeId: targetItem.employeeId || null,
-          employeeName: targetItem.employeeName || 'Field Employee',
-          employeeEmail: targetItem.employeeEmail || null,
-          violationType: targetItem.type || 'Security Anomaly',
-          severity: targetItem.severity || 'High',
-          status: 'pending_review',
-          description: targetItem.description || 'Escalated from AI Anomaly Detection Center',
-          latitude: targetItem.latitude || null,
-          longitude: targetItem.longitude || null,
-          anomalyId: id,
-          resolved: false,
-          timestamp: serverTimestamp(),
-          createdAt: serverTimestamp(),
-        });
-        showToast('warning', 'Escalated to Fraud', 'Incident escalated to Fraud & Security.');
+        if (targetItem.status === 'Escalated to Fraud') {
+          showToast('info', 'Already Marked as Fraud', 'This anomaly is already listed in Fraud & Security.');
+        } else {
+          await addDoc(collection(db, 'fraud_reports'), {
+            companyId: targetItem.companyId || DEFAULT_COMPANY_ID,
+            employeeId: targetItem.employeeId || null,
+            employeeName: targetItem.employeeName || 'Field Employee',
+            employeeEmail: targetItem.employeeEmail || null,
+            employeeType: targetItem.employeeType || null,
+            violationType: targetItem.type || 'Security Anomaly',
+            eventType: targetItem.eventType || 'MANUAL_FRAUD_ESCALATION',
+            severity: targetItem.severity || 'High',
+            status: 'pending_review',
+            description: targetItem.description || 'Marked as fraudulent from AI Anomaly Detection Center',
+            siteName: targetItem.siteName || targetItem.location || null,
+            assignmentName: targetItem.assignmentName || null,
+            latitude: targetItem.latitude ?? null,
+            longitude: targetItem.longitude ?? null,
+            deviceModel: targetItem.deviceModel || targetItem.deviceInformation?.model || null,
+            ipAddress: targetItem.ipAddress || targetItem.deviceInformation?.ipAddress || null,
+            deviceInformation: targetItem.deviceInformation || null,
+            anomalyId: id,
+            markedAsFraud: true,
+            isManualFraudEscalation: true,
+            source: 'admin_manual_fraud',
+            escalatedBy: 'Admin',
+            escalatedAt: new Date().toISOString(),
+            resolved: false,
+            timestamp: serverTimestamp(),
+            createdAt: serverTimestamp(),
+          });
+          showToast('warning', 'Marked as Fraud', 'Incident added to Fraud & Security.');
+        }
       } else {
         showToast('success', 'Status Updated', `Anomaly marked as ${newStatus}.`);
       }
@@ -1277,23 +1293,24 @@ function DashboardDrilldownModal({
                     <Eye size={14} /> Acknowledge
                   </button>
                   <button
+                    disabled={inspectedAnomaly.status === 'Escalated to Fraud'}
                     onClick={() => handleAnomalyAction(inspectedAnomaly.id, 'Escalated to Fraud')}
                     style={{
                       padding: '10px 14px',
-                      backgroundColor: '#EF4444',
+                      backgroundColor: inspectedAnomaly.status === 'Escalated to Fraud' ? '#FCA5A5' : '#EF4444',
                       color: '#FFFFFF',
                       border: 'none',
                       borderRadius: 8,
                       fontWeight: 700,
                       fontSize: 12,
-                      cursor: 'pointer',
+                      cursor: inspectedAnomaly.status === 'Escalated to Fraud' ? 'not-allowed' : 'pointer',
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'center',
                       gap: 6
                     }}
                   >
-                    <AlertTriangle size={14} /> Escalate to Fraud
+                    <AlertTriangle size={14} /> {inspectedAnomaly.status === 'Escalated to Fraud' ? 'Marked as Fraud' : 'Mark as Fraud'}
                   </button>
                   <button
                     onClick={() => handleAnomalyAction(inspectedAnomaly.id, 'Dismissed')}
@@ -2084,7 +2101,7 @@ export default function Dashboard() {
         <div className="work-type-section-header">
           <Shield size={15} color="#4F46E5" /> Work Type & Geofence Intelligence
         </div>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 14 }}>
+        <div className="responsive-kpi-3">
           {/* Card 1: Fixed Site Employees (Style: Smooth Area Wave Chart) */}
           <WorkTypeGraphKpiCard
             title="Fixed Site Employees"

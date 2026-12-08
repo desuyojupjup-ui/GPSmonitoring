@@ -193,9 +193,9 @@ export default function AIAssistant() {
   };
 
   return (
-    <div className="page-body" style={{ display: 'flex', flexDirection: 'column', height: 'calc(100vh - 100px)', gap: 0 }}>
+    <div className="page-body" style={{ display: 'flex', flexDirection: 'column', minHeight: 'calc(100vh - 100px)', gap: 0 }}>
       
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 280px', gap: 20, flex: 1, minHeight: 0 }}>
+      <div className="responsive-split-layout" style={{ '--sidebar-col': '280px', gap: 20, flex: 1, minHeight: 0, alignItems: 'stretch' }}>
         
         <div style={{ display: 'flex', flexDirection: 'column', background: 'white', borderRadius: 16, overflow: 'hidden', boxShadow: '0 2px 16px rgba(79,70,229,0.07)', border: '1px solid #E5E7EB' }}>
           

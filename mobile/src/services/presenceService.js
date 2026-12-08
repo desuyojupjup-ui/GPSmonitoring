@@ -183,6 +183,11 @@ class PresenceService {
       await syncEmployeeUserProfile({ ...(this.currentUser || {}), id: empId || this.currentUser?.id });
     } catch (_) {}
 
+    // Enforce shift-end shutoff BEFORE deciding whether to read GPS coordinates
+    try {
+      await locationLogService.enforceMonitoringPeriodWindow();
+    } catch (_) {}
+
     // Only actively fetch GPS coordinates when shift monitoring is active (Requirement 10 & 11)
     const isActivelyMonitored = locationLogService.isPeriodicLoggingActive();
     const loc = (isOnline && isActivelyMonitored) ? await this.getQuickLocation() : null;
@@ -192,6 +197,7 @@ class PresenceService {
 
     const payload = {
       isOnline: Boolean(isOnline),
+      isLocationTrackingActive: Boolean(isOnline && isActivelyMonitored),
       lastActive: now,
       lastHeartbeat: now,
       lastHeartbeatAt: serverTimestamp(),

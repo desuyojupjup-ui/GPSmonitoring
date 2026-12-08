@@ -610,15 +610,18 @@ export default function TopNav({ user, onLogout, onMenuToggle }) {
         {/* Platform Developer Badge (Company name & logo now live in the Sidebar header) */}
         {userIsDeveloper && (
           <div
+            className="topnav-dev-badge"
             style={{
               display: 'flex', alignItems: 'center', gap: 6,
               background: '#0F172A', border: '1px solid #38BDF8', borderRadius: 10,
-              padding: '5px 12px', fontSize: 12, fontWeight: 700, color: '#E0F2FE'
+              padding: '5px 12px', fontSize: 12, fontWeight: 700, color: '#E0F2FE',
+              whiteSpace: 'nowrap', flexShrink: 0
             }}
             title="System Provider Developer Portal"
           >
             <Terminal size={14} color="#38BDF8" />
-            <span>System Provider &bull; Developer Portal</span>
+            <span className="topnav-dev-badge-full">System Provider &bull; Developer Portal</span>
+            <span className="topnav-dev-badge-short">Dev Portal</span>
           </div>
         )}
 
@@ -1086,6 +1089,9 @@ export default function TopNav({ user, onLogout, onMenuToggle }) {
                 </>
               )}
               <div className="user-menu-divider" />
+              <div className="user-menu-item" onClick={() => { handleDirectThemeToggle(); setShowUserMenu(false); }}>
+                {isDarkMode ? <Sun size={14} /> : <Moon size={14} />} <span>{isDarkMode ? 'Switch to Light Mode' : 'Switch to Dark Mode'}</span>
+              </div>
               <div className="user-menu-item user-menu-logout" onClick={handleLogout}>
                 <LogOut size={14} /> <span>Logout</span>
               </div>

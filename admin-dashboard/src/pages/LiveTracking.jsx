@@ -136,7 +136,7 @@ export default function LiveTracking() {
   const [filter, setFilter] = useState('all');
   const [search, setSearch] = useState('');
   const [selected, setSelected] = useState(null);
-  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [sidebarOpen, setSidebarOpen] = useState(() => (typeof window !== 'undefined' ? window.innerWidth > 768 : true));
   const [mapType, setMapType] = useState('googleStandard');
   const [, setTick] = useState(0);
 
@@ -252,7 +252,7 @@ export default function LiveTracking() {
   ];
 
   return (
-    <div style={{ position: 'relative', width: '100%', height: 'calc(100vh - 65px)', overflow: 'hidden', fontFamily: "'Google Sans', 'Inter', sans-serif" }}>
+    <div className="live-tracking-wrapper" style={{ position: 'relative', width: '100%', height: 'calc(100vh - 65px)', overflow: 'hidden', fontFamily: "'Google Sans', 'Inter', sans-serif" }}>
       
       {/* 🗺️ LEAFLET MAP CANVAS */}
       <div style={{ width: '100%', height: '100%', position: 'absolute', inset: 0 }}>
@@ -345,7 +345,7 @@ export default function LiveTracking() {
       </div>
 
       {/* 🔍 GOOGLE MAPS FLOATING SEARCH & SIDEBAR DRAWER */}
-      <div style={{
+      <div className={`live-tracking-drawer ${sidebarOpen ? 'open' : ''}`} style={{
         position: 'absolute', top: 16, left: 16, zIndex: 1000,
         width: sidebarOpen ? 380 : 52, transition: 'all 0.3s cubic-bezier(0.4, 0, 0.2, 1)',
         background: 'white', borderRadius: 24,
@@ -475,29 +475,63 @@ export default function LiveTracking() {
                       </div>
                     </div>
 
-                    {isSelectedOnline ? (
-                      <div style={{ background: '#E6F4EA', borderRadius: 12, padding: 12, display: 'flex', alignItems: 'center', justifyContent: 'space-between', border: '1px solid #CEEAD6' }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                          <Zap size={16} color="#1E8E3E" />
-                          <div>
-                            <div style={{ fontSize: 11, fontWeight: 700, color: '#1E8E3E' }}>Account Open & Active</div>
-                            <div style={{ fontSize: 10, color: '#3C4043' }}>Real-time GPS telemetry streaming</div>
+                    {(() => {
+                      const trackingLabel = String(selected.locationTrackingStatus || '').trim();
+                      const isTrackingOff =
+                        selected.isLocationTrackingActive === false ||
+                        trackingLabel.toLowerCase().startsWith('off') ||
+                        selectedStatus === 'Completed' ||
+                        hasEmployeeCheckedOut(selected, attendance);
+
+                      if (!isSelectedOnline) {
+                        return (
+                          <div style={{ background: '#F1F3F4', borderRadius: 12, padding: 12, display: 'flex', alignItems: 'center', justifyContent: 'space-between', border: '1px solid #DADCE0' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                              <WifiOff size={16} color="#70757A" />
+                              <div>
+                                <div style={{ fontSize: 11, fontWeight: 700, color: '#70757A' }}>Account Inactive / Offline</div>
+                                <div style={{ fontSize: 10, color: '#5F6368' }}>
+                                  {trackingLabel.toLowerCase().startsWith('off') ? trackingLabel : 'Employee has not opened mobile account'}
+                                </div>
+                              </div>
+                            </div>
+                            <span style={{ fontSize: 10, color: '#70757A', fontWeight: 600 }}>Closed</span>
                           </div>
-                        </div>
-                        <Radio size={18} color="#1E8E3E" />
-                      </div>
-                    ) : (
-                      <div style={{ background: '#F1F3F4', borderRadius: 12, padding: 12, display: 'flex', alignItems: 'center', justifyContent: 'space-between', border: '1px solid #DADCE0' }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                          <WifiOff size={16} color="#70757A" />
-                          <div>
-                            <div style={{ fontSize: 11, fontWeight: 700, color: '#70757A' }}>Account Inactive / Offline</div>
-                            <div style={{ fontSize: 10, color: '#5F6368' }}>Employee has not opened mobile account</div>
+                        );
+                      }
+
+                      if (isTrackingOff) {
+                        return (
+                          <div style={{ background: '#EFF6FF', borderRadius: 12, padding: 12, display: 'flex', alignItems: 'center', justifyContent: 'space-between', border: '1px solid #BFDBFE' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                              <Clock size={16} color="#1D4ED8" />
+                              <div>
+                                <div style={{ fontSize: 11, fontWeight: 700, color: '#1E3A8A' }}>Location Tracking Off</div>
+                                <div style={{ fontSize: 10, color: '#1E40AF' }}>
+                                  {selected.locationTrackingReason || trackingLabel || 'Automatically stopped after check-out or shift end'}
+                                </div>
+                              </div>
+                            </div>
+                            <span style={{ fontSize: 10, color: '#1D4ED8', fontWeight: 700, background: '#DBEAFE', padding: '2px 8px', borderRadius: 10 }}>
+                              Off
+                            </span>
                           </div>
+                        );
+                      }
+
+                      return (
+                        <div style={{ background: '#E6F4EA', borderRadius: 12, padding: 12, display: 'flex', alignItems: 'center', justifyContent: 'space-between', border: '1px solid #CEEAD6' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                            <Zap size={16} color="#1E8E3E" />
+                            <div>
+                              <div style={{ fontSize: 11, fontWeight: 700, color: '#1E8E3E' }}>Account Open & Active</div>
+                              <div style={{ fontSize: 10, color: '#3C4043' }}>Real-time GPS telemetry streaming</div>
+                            </div>
+                          </div>
+                          <Radio size={18} color="#1E8E3E" />
                         </div>
-                        <span style={{ fontSize: 10, color: '#70757A', fontWeight: 600 }}>Closed</span>
-                      </div>
-                    )}
+                      );
+                    })()}
                   </div>
                 );
               })()
@@ -567,7 +601,7 @@ export default function LiveTracking() {
       </div>
 
       {/* 🗺️ GOOGLE MAP TYPE FLOATING SELECTOR (Top-Right) */}
-      <div style={{ position: 'absolute', top: 16, right: 16, zIndex: 1000, display: 'flex', gap: 8 }}>
+      <div className="live-tracking-map-controls" style={{ position: 'absolute', top: 16, right: 16, zIndex: 1000, display: 'flex', gap: 8 }}>
         <div style={{
           background: 'white', borderRadius: 20, padding: 4, display: 'flex', gap: 4,
           boxShadow: '0 2px 6px rgba(60,64,67,0.15)', border: '1px solid #DADCE0'

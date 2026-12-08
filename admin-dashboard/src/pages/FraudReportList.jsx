@@ -127,6 +127,92 @@ function formatFraudTimestamp(raw) {
   });
 }
 
+// ── Fraud & Security Inclusion Policy ────────────────────────────────────────
+// Only display:
+//   1. Security violations specifically related to Fake GPS / Mock Location or VPN / Proxy, OR
+//   2. Records explicitly marked as fraudulent (escalated or confirmed) by an admin.
+// General AI anomalies stay strictly in AI Anomalies unless explicitly marked as fraud.
+export function isFakeGpsRecord(record = {}) {
+  const fields = [record.eventType, record.violationType, record.category, record.type]
+    .filter(Boolean)
+    .map(v => String(v).toLowerCase().trim());
+  return fields.some(v =>
+    v === 'mock' ||
+    v.includes('fake_gps') ||
+    v.includes('fake gps') ||
+    v.includes('mock_gps') ||
+    v.includes('mock gps') ||
+    v.includes('mock_location') ||
+    v.includes('mock location') ||
+    v.includes('spoof')
+  );
+}
+
+export function isVpnRecord(record = {}) {
+  const fields = [record.eventType, record.violationType, record.category, record.type]
+    .filter(Boolean)
+    .map(v => String(v).toLowerCase().trim());
+  return fields.some(v => v === 'vpn' || v.includes('vpn') || v.includes('proxy'));
+}
+
+export function isManualFraudRecord(record = {}) {
+  if (!record || typeof record !== 'object') return false;
+  const statusLower = String(record.status || '').toLowerCase().trim();
+  return (
+    record.markedAsFraud === true ||
+    record.isManualFraudEscalation === true ||
+    record.source === 'admin_manual_fraud' ||
+    (record._source !== 'security_events' && Boolean(record.anomalyId)) ||
+    statusLower === 'verified' ||
+    statusLower === 'confirmed fraud' ||
+    statusLower === 'confirmed_fraud'
+  );
+}
+
+export function shouldDisplayInFraudAndSecurity(record = {}) {
+  return isFakeGpsRecord(record) || isVpnRecord(record) || isManualFraudRecord(record);
+}
+
+function getFraudOriginBadge(record = {}) {
+  if (isManualFraudRecord(record) && !isFakeGpsRecord(record) && !isVpnRecord(record)) {
+    return { label: 'Marked as Fraud', bg: '#FEF2F2', color: '#B91C1C', border: '#FECACA' };
+  }
+  if (isFakeGpsRecord(record)) {
+    return {
+      label: isManualFraudRecord(record) ? 'Fake GPS · Marked Fraud' : 'Fake GPS Auto-Alert',
+      bg: '#FFF1F2',
+      color: '#BE123C',
+      border: '#FECDD3',
+    };
+  }
+  if (isVpnRecord(record)) {
+    return {
+      label: isManualFraudRecord(record) ? 'VPN · Marked Fraud' : 'VPN Auto-Alert',
+      bg: '#EEF2FF',
+      color: '#4338CA',
+      border: '#C7D2FE',
+    };
+  }
+  return { label: 'Marked as Fraud', bg: '#FEF2F2', color: '#B91C1C', border: '#FECACA' };
+}
+
+function formatFraudStatus(status) {
+  const lower = String(status || '').toLowerCase().trim();
+  if (lower === 'verified' || lower === 'confirmed fraud' || lower === 'confirmed_fraud') {
+    return { label: 'Confirmed Fraud', bg: '#FEE2E2', color: '#991B1B' };
+  }
+  if (lower === 'dismissed') {
+    return { label: 'Dismissed', bg: '#F1F5F9', color: '#475569' };
+  }
+  if (lower === 'resolved') {
+    return { label: 'Resolved', bg: '#D1FAE5', color: '#065F46' };
+  }
+  if (lower === 'under_review' || lower === 'under review') {
+    return { label: 'Under Review', bg: '#DBEAFE', color: '#1E40AF' };
+  }
+  return { label: 'Pending Review', bg: '#FEF3C7', color: '#92400E' };
+}
+
 export default function FraudReportList() {
   const { matchesCompany, activeCompanyId } = useCompany();
   const [reports, setReports] = useState([]);
@@ -166,50 +252,74 @@ export default function FraudReportList() {
     } catch (e) { setLoading(false); }
   }, [activeCompanyId]);
 
-  // Merge security_events (primary) + legacy fraud_reports (no duplication)
+  // Merge security_events + fraud_reports strictly filtered to Fake GPS, VPN, or Admin-Marked Fraud
   const allReports = useMemo(() => {
     const map = new Map();
-    // Primary source first
-    securityEvents.filter(matchesCompany).forEach(e => map.set(e.id, {
-      id: e.id,
-      companyId: e.companyId || DEFAULT_COMPANY_ID,
-      employeeName: e.employeeName,
-      employeeId: e.employeeId,
-      employeeType: e.employeeType,
-      violationType: e.eventType,
-      severity: e.severity,
-      status: e.status,
-      assignmentId: e.assignmentId,
-      assignmentName: e.assignmentName,
-      siteId: e.siteId,
-      siteName: e.siteName,
-      latitude: e.latitude,
-      longitude: e.longitude,
-      locationAccuracy: e.locationAccuracy,
-      previousLatitude: e.previousLatitude,
-      previousLongitude: e.previousLongitude,
-      description: e.description,
-      deviceInformation: e.deviceInformation,
-      relatedVerificationId: e.relatedVerificationId,
-      relatedAttendanceId: e.relatedAttendanceId,
-      reviewedBy: e.reviewedBy,
-      reviewedAt: e.reviewedAt,
-      adminNotes: e.adminNotes,
-      timestamp: e.createdAt || e.timestamp || e.detectedAt || e.reportedAt || null,
-      _source: 'security_events',
-      _raw: e,
-    }));
-    // Legacy supplement
+    const seenAutoAnomalyIds = new Set();
+
+    // Primary security_events source (auto-synced Fake GPS / VPN or verified cases)
+    securityEvents.filter(matchesCompany).forEach(e => {
+      const normalized = {
+        id: e.id,
+        companyId: e.companyId || DEFAULT_COMPANY_ID,
+        employeeName: e.employeeName,
+        employeeId: e.employeeId,
+        employeeType: e.employeeType,
+        eventType: e.eventType,
+        violationType: e.violationType || e.type || e.eventType,
+        severity: e.severity,
+        status: e.status === 'Active' ? 'pending_review' : (e.status || 'pending_review'),
+        assignmentId: e.assignmentId,
+        assignmentName: e.assignmentName,
+        siteId: e.siteId,
+        siteName: e.siteName,
+        latitude: e.latitude,
+        longitude: e.longitude,
+        locationAccuracy: e.locationAccuracy,
+        previousLatitude: e.previousLatitude,
+        previousLongitude: e.previousLongitude,
+        description: e.description,
+        deviceInformation: e.deviceInformation,
+        deviceModel: e.deviceModel || e.deviceInformation?.model || null,
+        ipAddress: e.ipAddress || e.deviceInformation?.ipAddress || null,
+        relatedVerificationId: e.relatedVerificationId,
+        relatedAttendanceId: e.relatedAttendanceId,
+        relatedAnomalyId: e.relatedAnomalyId || null,
+        markedAsFraud: e.markedAsFraud === true,
+        isManualFraudEscalation: e.isManualFraudEscalation === true,
+        source: e.source || 'mobile_apk',
+        reviewedBy: e.reviewedBy,
+        reviewedAt: e.reviewedAt,
+        adminNotes: e.adminNotes,
+        timestamp: e.createdAt || e.timestamp || e.detectedAt || e.reportedAt || null,
+        _source: 'security_events',
+        _raw: e,
+      };
+      if (!shouldDisplayInFraudAndSecurity(normalized)) return;
+      map.set(e.id, normalized);
+      if (e.relatedAnomalyId) seenAutoAnomalyIds.add(e.relatedAnomalyId);
+    });
+
+    // fraud_reports source (admin-marked fraud escalations + Fake GPS / VPN legacy docs)
     reports.filter(matchesCompany).forEach(r => {
-      const legacyId = r.relatedSecurityEventId || r.id;
-      if (!map.has(legacyId)) map.set(r.id, {
+      const normalized = {
         ...r,
         companyId: r.companyId || DEFAULT_COMPANY_ID,
-        violationType: r.violationType || r.category,
+        violationType: r.violationType || r.category || r.eventType,
         timestamp: r.timestamp || r.createdAt || r.detectedAt || r.reportedAt || null,
         _source: 'fraud_reports',
-      });
+      };
+      if (!shouldDisplayInFraudAndSecurity(normalized)) return;
+
+      const legacyId = r.relatedSecurityEventId || r.id;
+      if (map.has(legacyId)) return;
+      // Avoid duplicate auto-synced mobile pair when security_events already captured the same anomaly
+      if (!isManualFraudRecord(normalized) && r.relatedAnomalyId && seenAutoAnomalyIds.has(r.relatedAnomalyId)) {
+        return;
+      }
+      map.set(r.id, normalized);
     });
+
     return Array.from(map.values()).sort((a, b) => {
       const ta = parseFraudTimestamp(a.timestamp)?.getTime() || 0;
       const tb = parseFraudTimestamp(b.timestamp)?.getTime() || 0;
@@ -254,7 +364,11 @@ export default function FraudReportList() {
     const nameMatch = (r.employeeName || '').toLowerCase().includes(searchTerm.toLowerCase());
     const typeMatch = (r.violationType || '').toLowerCase().includes(searchTerm.toLowerCase());
     const matchesSearch = nameMatch || typeMatch;
-    const matchesType = violationFilter === 'All' || (r.violationType || '').includes(violationFilter);
+    const matchesType =
+      violationFilter === 'All' ||
+      (violationFilter === 'FAKE_GPS' && isFakeGpsRecord(r)) ||
+      (violationFilter === 'VPN' && isVpnRecord(r)) ||
+      (violationFilter === 'MANUAL_FRAUD' && isManualFraudRecord(r));
     const matchesSev = severityFilter === 'All' || r.severity === severityFilter;
     const matchesStat = statusFilter === 'All' || r.status === statusFilter;
     return matchesSearch && matchesType && matchesSev && matchesStat;
@@ -309,20 +423,19 @@ export default function FraudReportList() {
   };
 
   const totalViolations = allReports.length;
-  const pendingCount = allReports.filter(r => r.status === 'pending_review').length;
-  const verifiedCount = allReports.filter(r => r.status === 'verified').length;
-  const dismissedCount = allReports.filter(r => r.status === 'dismissed').length;
-  const mockCount = allReports.filter(r => (r.violationType || '').includes('FAKE_GPS') || (r.violationType || '').toLowerCase().includes('mock')).length;
-  const vpnCount = allReports.filter(r => (r.violationType || '').includes('VPN')).length;
-  const rootCount = allReports.filter(r => (r.violationType || '').includes('INTEGRITY') || (r.violationType || '').toLowerCase().includes('root')).length;
-  const facialCount = allReports.filter(r => (r.violationType || '').includes('FACIAL') || (r.violationType || '').includes('FACE')).length;
+  const pendingCount = allReports.filter(r => !r.status || r.status === 'pending_review' || r.status === 'under_review' || r.status === 'Active').length;
+  const verifiedCount = allReports.filter(r => r.status === 'verified' || r.status === 'Confirmed Fraud').length;
+  const dismissedCount = allReports.filter(r => r.status === 'dismissed' || r.status === 'Resolved').length;
+  const mockCount = allReports.filter(isFakeGpsRecord).length;
+  const vpnCount = allReports.filter(isVpnRecord).length;
+  const vpnOnlyCount = allReports.filter(r => !isFakeGpsRecord(r) && isVpnRecord(r)).length;
+  const manualOnlyCount = allReports.filter(r => !isFakeGpsRecord(r) && !isVpnRecord(r) && isManualFraudRecord(r)).length;
 
-  const sumVectors = Math.max(1, mockCount + vpnCount + rootCount + facialCount + (totalViolations - mockCount - vpnCount - rootCount - facialCount));
+  const sumVectors = Math.max(1, mockCount + vpnOnlyCount + manualOnlyCount);
   const vectorPieData = [
     { name: 'Fake GPS', value: mockCount, color: '#DC2626', pct: Math.round((mockCount / sumVectors) * 100) },
-    { name: 'VPN / Proxy', value: vpnCount, color: '#6366F1', pct: Math.round((vpnCount / sumVectors) * 100) },
-    { name: 'Device Integrity', value: rootCount, color: '#F59E0B', pct: Math.round((rootCount / sumVectors) * 100) },
-    { name: 'Facial Failures', value: facialCount, color: '#06B6D4', pct: Math.round((facialCount / sumVectors) * 100) },
+    { name: 'VPN / Proxy', value: vpnOnlyCount, color: '#6366F1', pct: Math.round((vpnOnlyCount / sumVectors) * 100) },
+    { name: 'Marked as Fraud', value: manualOnlyCount, color: '#F59E0B', pct: Math.round((manualOnlyCount / sumVectors) * 100) },
   ];
 
   // Chart 2: Severity breakdown (real data)
@@ -359,13 +472,13 @@ export default function FraudReportList() {
       <div className="security-kpi-grid">
         <div style={cardStyle}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span style={{ fontSize: '12px', color: '#64748B', fontWeight: '700', letterSpacing: '0.5px' }}>TOTAL EVENTS</span>
+            <span style={{ fontSize: '12px', color: '#64748B', fontWeight: '700', letterSpacing: '0.5px' }}>TOTAL CASES</span>
             <div style={{ width: 32, height: 32, borderRadius: 8, background: '#FEF2F2', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
               <ShieldX size={18} color="#DC2626" />
             </div>
           </div>
           <div style={{ fontSize: '26px', fontWeight: '800', color: '#0F172A', marginTop: '8px' }}>{totalViolations}</div>
-          <div style={{ fontSize: '11px', color: '#94A3B8', marginTop: 4 }}>security events</div>
+          <div style={{ fontSize: '11px', color: '#94A3B8', marginTop: 4 }}>fraud & Fake GPS / VPN</div>
         </div>
 
         <div style={cardStyle}>
@@ -444,13 +557,13 @@ export default function FraudReportList() {
             </div>
             <select
               value={violationFilter}
-              onChange={(e) => setViolationFilter(e.target.value)}
+              onChange={(e) => { setViolationFilter(e.target.value); setPage(1); }}
               style={{ height: '40px', padding: '0 16px', borderRadius: '8px', border: '1px solid #E2E8F0', backgroundColor: 'white', fontWeight: 600, color: '#334155', cursor: 'pointer' }}
             >
-              <option value="All">All Violations</option>
-              <option value="Mock">Mock Location</option>
-              <option value="Root">Root / Jailbreak</option>
+              <option value="All">All Cases</option>
+              <option value="FAKE_GPS">Fake GPS / Mock Location</option>
               <option value="VPN">VPN / Proxy</option>
+              <option value="MANUAL_FRAUD">Marked as Fraud</option>
             </select>
 
             {selectedIds.length > 0 && (
@@ -501,8 +614,22 @@ export default function FraudReportList() {
                 </tr>
               </thead>
               <tbody>
+                {!loading && currentPageItems.length === 0 && (
+                  <tr>
+                    <td colSpan={8} style={{ padding: '36px 20px', textAlign: 'center', color: '#64748B' }}>
+                      <div style={{ fontWeight: 700, color: '#0F172A', fontSize: 14, marginBottom: 4 }}>
+                        No confirmed fraud cases or Fake GPS / VPN security alerts
+                      </div>
+                      <div style={{ fontSize: 12, color: '#64748B' }}>
+                        General AI anomaly alerts stay in AI Anomalies unless explicitly marked as fraudulent by an admin.
+                      </div>
+                    </td>
+                  </tr>
+                )}
                 {currentPageItems.map(item => {
                   const isSelected = selectedIds.includes(item.id);
+                  const originBadge = getFraudOriginBadge(item);
+                  const statusBadge = formatFraudStatus(item.status);
                   return (
                     <tr key={item.id} style={{ background: isSelected ? '#EFF6FF' : 'transparent' }}>
                       <td style={{ width: 36, textAlign: 'center' }}>
@@ -516,8 +643,23 @@ export default function FraudReportList() {
                       <td style={{ fontWeight: '600', color: '#0F172A' }}>
                         {item.employeeName || 'Staff Member'}
                       </td>
-                      <td style={{ fontWeight: '700', color: '#DC2626' }}>
-                        {item.violationType || 'Mock Location App'}
+                      <td>
+                        <div style={{ fontWeight: '700', color: '#DC2626' }}>
+                          {(item.violationType || 'Security Alert').replace(/_/g, ' ')}
+                        </div>
+                        <span style={{
+                          display: 'inline-block',
+                          marginTop: 3,
+                          padding: '1px 7px',
+                          borderRadius: 999,
+                          fontSize: 10,
+                          fontWeight: 700,
+                          backgroundColor: originBadge.bg,
+                          color: originBadge.color,
+                          border: `1px solid ${originBadge.border}`,
+                        }}>
+                          {originBadge.label}
+                        </span>
                       </td>
                       <td className="security-col-optional-tablet" style={{ color: '#64748B', fontFamily: 'monospace' }}>
                         {item.ipAddress || item.deviceInformation?.ipAddress || '—'}
@@ -528,11 +670,11 @@ export default function FraudReportList() {
                       <td>
                         <span style={{
                           padding: '4px 10px', borderRadius: '12px', fontSize: '12px', fontWeight: '700',
-                          backgroundColor: item.status === 'Confirmed Fraud' ? '#FEE2E2' : item.status === 'Resolved' ? '#D1FAE5' : '#FEF3C7',
-                          color: item.status === 'Confirmed Fraud' ? '#991B1B' : item.status === 'Resolved' ? '#065F46' : '#92400E',
+                          backgroundColor: statusBadge.bg,
+                          color: statusBadge.color,
                           display: 'inline-block'
                         }}>
-                          {item.status || 'Unresolved'}
+                          {statusBadge.label}
                         </span>
                       </td>
                       <td className="security-col-optional-tablet" style={{ color: '#64748B', whiteSpace: 'nowrap' }}>
@@ -540,7 +682,7 @@ export default function FraudReportList() {
                       </td>
                       <td style={{ textAlign: 'right' }}>
                         <button
-                          onClick={() => setSelectedReport(item)}
+                          onClick={() => { setSelectedReport(item); setAdminNotes(item.adminNotes || ''); }}
                           style={{
                             display: 'inline-flex',
                             alignItems: 'center',
@@ -566,7 +708,7 @@ export default function FraudReportList() {
                 })}
 
                 {/* Empty Filler Rows */}
-                {emptyRowsCount > 0 && Array.from({ length: emptyRowsCount }).map((_, idx) => (
+                {currentPageItems.length > 0 && emptyRowsCount > 0 && Array.from({ length: emptyRowsCount }).map((_, idx) => (
                   <tr key={`empty-row-${idx}`} style={{ height: 38 }}>
                     <td style={{ color: '#E2E8F0', fontSize: 11, textAlign: 'center' }}>—</td>
                     <td style={{ color: '#E2E8F0', fontSize: 11 }}>—</td>
@@ -814,6 +956,19 @@ export default function FraudReportList() {
               <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                 <span style={{ color: '#64748B', fontWeight: 600 }}>Event Type</span>
                 <span style={{ fontWeight: 700, color: '#DC2626' }}>{(selectedReport.violationType || '—').replace(/_/g, ' ')}</span>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span style={{ color: '#64748B', fontWeight: 600 }}>Flagged Source</span>
+                <span style={{
+                  padding: '2px 10px',
+                  borderRadius: 8,
+                  fontSize: 12,
+                  fontWeight: 700,
+                  background: getFraudOriginBadge(selectedReport).bg,
+                  color: getFraudOriginBadge(selectedReport).color,
+                }}>
+                  {getFraudOriginBadge(selectedReport).label}
+                </span>
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                 <span style={{ color: '#64748B', fontWeight: 600 }}>Severity</span>

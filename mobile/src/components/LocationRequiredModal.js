@@ -97,6 +97,20 @@ export default function LocationRequiredModal({ user }) {
     if (!userRef.current || checkingRef.current) return;
     checkingRef.current = true;
     try {
+      // Automatically enforce shift-end shutoff first
+      await locationLogService.enforceMonitoringPeriodWindow().catch(() => {});
+
+      // Only require GPS & alert when an active shift tracking session is running.
+      // Once checked out or shift has ended, location tracking is automatically OFF.
+      if (!locationLogService.isTrackingRequired()) {
+        if (mountedRef.current) {
+          setVisible(false);
+          setIssueType(null);
+          setAnomalyLogged(false);
+        }
+        return;
+      }
+
       let servicesEnabled = true;
       let permStatus = 'granted';
 
@@ -114,6 +128,14 @@ export default function LocationRequiredModal({ user }) {
       }
 
       if (!mountedRef.current) return;
+
+      // Re-check in case shift ended or user checked out during async check
+      if (!locationLogService.isTrackingRequired()) {
+        setVisible(false);
+        setIssueType(null);
+        setAnomalyLogged(false);
+        return;
+      }
 
       const emp = getResolvedEmployee();
 
@@ -172,15 +194,25 @@ export default function LocationRequiredModal({ user }) {
       }
     });
 
-    // Also react immediately if locationLogService flags an outage
+    // React immediately when shift monitoring starts, stops (check-out / shift end), or flags an outage
     const unsubMon = locationLogService.subscribeStatus((st) => {
       if (!mountedRef.current) return;
+      if (!st?.monitoringActive) {
+        // Location tracking is automatically OFF (checked out, shift ended, or not yet checked in)
+        setVisible(false);
+        setIssueType(null);
+        setAnomalyLogged(false);
+        return;
+      }
       if (st?.locationUnavailable) {
         setVisible(true);
         setIssueType((prev) =>
           prev || (String(st.reason || '').toLowerCase().includes('permission') ? 'permission_denied' : 'services_off')
         );
         setAnomalyLogged(true);
+      } else {
+        // Monitoring just became active — verify GPS right away
+        checkDeviceLocation();
       }
     });
 

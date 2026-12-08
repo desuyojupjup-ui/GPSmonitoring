@@ -343,6 +343,9 @@ export const subscribeToCompanyBranding = (companyId, callback) => {
               companyId: cid,
               name: d.name || '',
               logoUrl: d.logoUrl || null,
+              ownerEmail: d.ownerEmail || null,
+              dpoEmail: d.dpoEmail || d.ownerEmail || null,
+              retentionDays: Number(d.retentionDays) || 90,
             };
             cacheCompanyBranding(branding);
             callback(branding);

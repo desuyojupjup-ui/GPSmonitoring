@@ -657,10 +657,10 @@ export default function DeveloperPortal() {
   };
 
   return (
-    <div style={{ padding: '24px', minHeight: '100vh', display: 'flex', flexDirection: 'column', gap: '24px' }}>
+    <div className="responsive-page" style={{ padding: '24px', minHeight: '100vh', display: 'flex', flexDirection: 'column', gap: '24px' }}>
 
       {/* System Provider Hero Banner */}
-      <div style={{
+      <div className="dev-hero-banner" style={{
         background: 'linear-gradient(135deg, #0F172A 0%, #1E3A8A 100%)',
         borderRadius: 16,
         padding: '22px 24px',
@@ -687,7 +687,7 @@ export default function DeveloperPortal() {
             Register client companies, manage subscription packages, activate or suspend company accounts, and approve each customer&apos;s <strong>Company Owner / Company Admin</strong>. Each customer operates exclusively inside their isolated <strong>Company Admin Portal</strong> (<code>/login</code>).
           </p>
         </div>
-        <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+        <div className="dev-hero-actions">
           <button
             onClick={openAddCompany}
             style={{
@@ -735,7 +735,7 @@ export default function DeveloperPortal() {
       </div>
 
       {/* System Provider KPI Strip */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 16 }}>
+      <div className="responsive-kpi-4" style={{ gap: 16 }}>
         <div style={cardStyle}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
             <span style={{ fontSize: 11, fontWeight: 700, color: '#64748B', letterSpacing: '0.5px' }}>SUBSCRIBED COMPANIES</span>
@@ -796,7 +796,7 @@ export default function DeveloperPortal() {
               Each customer has its own isolated database scope, plan package, company owner, and Company Admin login.
             </p>
           </div>
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+          <div className="responsive-toolbar" style={{ gap: 8 }}>
             {['All', 'Active', 'Pending', 'Suspended'].map((st) => (
               <button
                 key={st}
@@ -829,8 +829,8 @@ export default function DeveloperPortal() {
           </div>
         </div>
 
-        <div style={{ overflowX: 'auto' }}>
-          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13, textAlign: 'left' }}>
+        <div className="responsive-table-scroll">
+          <table style={{ width: '100%', minWidth: 740, borderCollapse: 'collapse', fontSize: 13, textAlign: 'left' }}>
             <thead>
               <tr style={{ background: '#F8FAFC', borderBottom: '1px solid #E2E8F0', color: '#475569', fontSize: 11, textTransform: 'uppercase', fontWeight: 700 }}>
                 <th style={{ padding: '10px 14px' }}>Company</th>
@@ -997,7 +997,7 @@ export default function DeveloperPortal() {
               Approve Company Owners / Company Admins for each customer. Company Admins sign in at the <strong>Company Admin Portal</strong> (<code>/login</code>) and cannot access this Developer Portal.
             </p>
           </div>
-          <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
+          <div className="responsive-toolbar">
             <div style={{ position: 'relative' }}>
               <Search size={15} style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', color: '#94A3B8' }} />
               <input
@@ -1016,8 +1016,8 @@ export default function DeveloperPortal() {
           </div>
         </div>
 
-        <div style={{ overflowX: 'auto' }}>
-          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13, textAlign: 'left' }}>
+        <div className="responsive-table-scroll">
+          <table style={{ width: '100%', minWidth: 680, borderCollapse: 'collapse', fontSize: 13, textAlign: 'left' }}>
             <thead>
               <tr style={{ background: '#F8FAFC', borderBottom: '1px solid #E2E8F0', color: '#475569', fontSize: 11, textTransform: 'uppercase', fontWeight: 700 }}>
                 <th style={{ padding: '10px 14px' }}>Owner / Admin</th>
@@ -1161,7 +1161,7 @@ export default function DeveloperPortal() {
       {/* Publish Mobile App APK Modal */}
       {apkModal && (
         <div style={{ position: 'fixed', inset: 0, background: 'rgba(15, 23, 42, 0.65)', backdropFilter: 'blur(2px)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 9999, padding: '24px 16px' }}>
-          <div style={{ background: '#FFFFFF', borderRadius: 16, padding: 24, width: 520, maxWidth: '95vw', maxHeight: '88vh', overflowY: 'auto', boxShadow: '0 20px 60px rgba(0,0,0,0.22)', border: '1px solid #E2E8F0' }}>
+          <div className="responsive-modal-card" style={{ background: '#FFFFFF', borderRadius: 16, padding: 24, width: 520, maxWidth: '95vw', maxHeight: '88vh', overflowY: 'auto', boxShadow: '0 20px 60px rgba(0,0,0,0.22)', border: '1px solid #E2E8F0' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
               <div>
                 <h3 style={{ margin: 0, fontSize: 17, fontWeight: 800, color: '#0F172A' }}>Publish Employee Mobile App (APK)</h3>
@@ -1221,7 +1221,7 @@ export default function DeveloperPortal() {
       {/* Register / Edit Company + Owner & Subscription Modal */}
       {companyModal && (
         <div style={{ position: 'fixed', inset: 0, background: 'rgba(15, 23, 42, 0.65)', backdropFilter: 'blur(2px)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 9999, padding: '24px 16px' }}>
-          <div style={{ background: '#FFFFFF', borderRadius: 16, padding: 24, width: 560, maxWidth: '95vw', maxHeight: '88vh', overflowY: 'auto', boxShadow: '0 20px 60px rgba(0,0,0,0.22)', border: '1px solid #E2E8F0' }}>
+          <div className="responsive-modal-card" style={{ background: '#FFFFFF', borderRadius: 16, padding: 24, width: 560, maxWidth: '95vw', maxHeight: '88vh', overflowY: 'auto', boxShadow: '0 20px 60px rgba(0,0,0,0.22)', border: '1px solid #E2E8F0' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
               <div>
                 <h3 style={{ margin: 0, fontSize: 17, fontWeight: 800, color: '#0F172A' }}>
@@ -1236,7 +1236,7 @@ export default function DeveloperPortal() {
               </button>
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+            <div className="responsive-form-grid-2">
               {/* Company Logo Upload & Preview */}
               <div style={{ gridColumn: '1 / -1', display: 'flex', alignItems: 'center', gap: 14, padding: 12, borderRadius: 12, background: '#F8FAFC', border: '1px solid #E2E8F0', flexWrap: 'wrap' }}>
                 <input
@@ -1382,7 +1382,7 @@ export default function DeveloperPortal() {
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 800, color: '#0F172A', marginBottom: 10 }}>
                   <Briefcase size={14} color="#0284C7" /> Company Owner &amp; Initial Company Admin
                 </div>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                <div className="responsive-form-grid-2" style={{ gap: 10 }}>
                   <div>
                     <label style={{ fontSize: 12, fontWeight: 700, color: '#374151', display: 'block', marginBottom: 5 }}>Company Owner Name</label>
                     <input
@@ -1456,7 +1456,7 @@ export default function DeveloperPortal() {
       {/* Provision / Edit Company Admin or Developer Modal */}
       {adminModal && (
         <div style={{ position: 'fixed', inset: 0, background: 'rgba(15, 23, 42, 0.65)', backdropFilter: 'blur(2px)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 9999, padding: '24px 16px' }}>
-          <div style={{ background: '#FFFFFF', borderRadius: 16, padding: 24, width: 480, maxWidth: '95vw', maxHeight: '88vh', overflowY: 'auto', boxShadow: '0 20px 60px rgba(0,0,0,0.22)', border: '1px solid #E2E8F0' }}>
+          <div className="responsive-modal-card" style={{ background: '#FFFFFF', borderRadius: 16, padding: 24, width: 480, maxWidth: '95vw', maxHeight: '88vh', overflowY: 'auto', boxShadow: '0 20px 60px rgba(0,0,0,0.22)', border: '1px solid #E2E8F0' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
               <div>
                 <h3 style={{ margin: 0, fontSize: 17, fontWeight: 800, color: '#0F172A' }}>
@@ -1493,7 +1493,7 @@ export default function DeveloperPortal() {
                 />
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+              <div className="responsive-form-grid-2">
                 <div>
                   <label style={{ fontSize: 12, fontWeight: 700, color: '#374151', display: 'block', marginBottom: 5 }}>Account Tier *</label>
                   <select

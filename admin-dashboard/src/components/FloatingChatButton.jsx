@@ -557,6 +557,7 @@ export default function FloatingChatButton() {
     <>
       {open && (
         <div
+          className="floating-chat-panel"
           style={{
             position: 'fixed',
             bottom: 90,
@@ -770,6 +771,7 @@ export default function FloatingChatButton() {
 
       {/* Floating Action Button */}
       <div
+        className="floating-chat-fab"
         onClick={() => setOpen((prev) => !prev)}
         onMouseEnter={() => setHovered(true)}
         onMouseLeave={() => setHovered(false)}
@@ -785,6 +787,7 @@ export default function FloatingChatButton() {
         }}
       >
         <div
+          className="floating-chat-fab-inner"
           style={{
             width: 58,
             height: 58,

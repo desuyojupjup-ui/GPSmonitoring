@@ -227,7 +227,7 @@ export default function ReportsPage() {
   }, [filteredReports.length]);
 
   return (
-    <div style={{ padding: '24px', background: '#F8FAFC', minHeight: '100vh', display: 'flex', flexDirection: 'column', gap: '24px' }}>
+    <div className="responsive-page" style={{ padding: '24px', background: '#F8FAFC', minHeight: '100vh', display: 'flex', flexDirection: 'column', gap: '24px' }}>
       
       {/* Top Bar Header & Controls */}
       <div style={{
@@ -261,7 +261,7 @@ export default function ReportsPage() {
           </div>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
           {/* Date Range Selector */}
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, background: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: '8px', padding: '6px 12px' }}>
             <Calendar size={14} color="#64748B" />
@@ -302,7 +302,7 @@ export default function ReportsPage() {
       </div>
 
       {/* Metric KPI Summary Cards */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: '16px' }}>
+      <div className="responsive-kpi-5" style={{ gap: '16px' }}>
         <MetricKpiCard title="Total Logged" value={totalReports} icon={Users} color="#1E5ADB" bg="#EEF2FF" trend="Live Telemetry" />
         <MetricKpiCard title="Completed Shifts" value={completedCount} icon={CheckCircle2} color="#10B981" bg="#ECFDF5" trend="Finished" />
         <MetricKpiCard title="On Site Active" value={onSiteCount} icon={Building2} color="#F59E0B" bg="#FFFBEB" trend="Active Site" />
@@ -311,7 +311,7 @@ export default function ReportsPage() {
       </div>
 
       {/* Main Content Split: Datatable | 3 Telemetry Sidebar Charts */}
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 380px', gap: '24px', alignItems: 'start' }}>
+      <div className="responsive-split-layout" style={{ '--sidebar-col': '380px', gap: '24px', alignItems: 'start' }}>
         
         {/* LEFT COLUMN: Datatable Card */}
         <div style={{ background: '#FFFFFF', borderRadius: '16px', border: '1px solid #E2E8F0', boxShadow: '0 1px 3px rgba(0,0,0,0.05)', overflow: 'hidden' }}>
@@ -320,7 +320,7 @@ export default function ReportsPage() {
           <div style={{ padding: '20px 24px', borderBottom: '1px solid #F1F5F9', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
             
             {/* Filter Tabs */}
-            <div style={{ display: 'flex', gap: '4px', background: '#F1F5F9', padding: '4px', borderRadius: '10px' }}>
+            <div style={{ display: 'flex', gap: '4px', background: '#F1F5F9', padding: '4px', borderRadius: '10px', flexWrap: 'wrap' }}>
               {[
                 { val: 'all', label: 'All Reports', icon: Activity },
                 { val: 'fixed', label: 'Fixed Site Reports', icon: Building2 },
