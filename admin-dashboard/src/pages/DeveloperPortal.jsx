@@ -7,7 +7,7 @@ import {
 } from 'lucide-react';
 import {
   db, collection, onSnapshot, setDoc, updateDoc, deleteDoc, doc, query, serverTimestamp,
-  registerAdminUser, recordSystemActivityLog
+  registerAdminUser, recordSystemActivityLog, syncUserProfileForSecurityRules
 } from '../firebase';
 import { showToast, showConfirmDelete } from '../utils/toast';
 import {
@@ -443,14 +443,17 @@ export default function DeveloperPortal() {
           (u) => isCompanyAdmin(u) && (u.companyId || DEFAULT_COMPANY_ID) === comp.id && u.status === 'Pending Approval'
         );
         await Promise.all(
-          pendingCompAdmins.map((u) =>
-            updateDoc(doc(db, 'users', u.id), {
+          pendingCompAdmins.map(async (u) => {
+            await updateDoc(doc(db, 'users', u.id), {
               status: 'Active',
               approvedBy: currentUser?.email || 'developer@subai.com',
               approvedAt: new Date().toISOString(),
               updatedAt: new Date().toISOString(),
-            }).catch(() => {})
-          )
+            }).catch(() => {});
+            if (u.authUid) {
+              await syncUserProfileForSecurityRules(u.authUid, { ...u, status: 'Active' }, { force: true }).catch(() => {});
+            }
+          })
         );
       }
 
@@ -588,7 +591,11 @@ export default function DeveloperPortal() {
           ...payload,
           updatedAt: new Date().toISOString(),
         });
-        await registerAdminUser({ ...payload, id: editingUserId }).catch(() => {});
+        await registerAdminUser({
+          ...payload,
+          id: editingUserId,
+          authUid: existing?.authUid || null,
+        }).catch(() => {});
         showToast('Account Updated', `Updated ${payload.role} account for ${payload.name}.`, 'success');
       } else {
         await registerAdminUser(payload);
@@ -616,6 +623,9 @@ export default function DeveloperPortal() {
         approvedAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
       });
+      if (row.authUid) {
+        await syncUserProfileForSecurityRules(row.authUid, { ...row, status: 'Active' }, { force: true }).catch(() => {});
+      }
       await recordSystemActivityLog({
         action: `Approved Company Admin "${row.name}" for ${getCompanyName(row.companyId)}`,
         module: 'Security',

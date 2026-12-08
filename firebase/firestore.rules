@@ -42,29 +42,48 @@ service cloud.firestore {
     }
 
     function pActive(p) {
-      return p.get('status', 'Active') == 'Active';
+      return !('status' in p) || p.status == null || p.status == '' ||
+        (p.status is string && p.status.lower() == 'active');
     }
 
     // ONLY System Provider Developer operates the Developer Portal across companies
     function pIsDev(p) {
-      return pActive(p) && p.get('role', '') == 'Developer';
+      return pActive(p) && strLower(p, 'role') in [
+        'developer', 'dev', 'system provider', 'system provider / developer'
+      ];
     }
 
     // Company Owner / Company Admin (strictly scoped by companyId; legacy Super Admin maps here too)
     function pIsAdmin(p) {
-      return pActive(p) && p.get('role', '') in ['Company Admin', 'Admin', 'Super Admin', 'System Super Admin'];
+      return pActive(p) && strLower(p, 'role') in [
+        'company admin',
+        'company_admin',
+        'company owner',
+        'company owner / admin',
+        'company owner/admin',
+        'admin',
+        'super admin',
+        'system super admin'
+      ];
     }
 
     function pIsEmp(p) {
-      return p.get('role', '') == 'Employee';
+      return strLower(p, 'role') == 'employee';
     }
 
     function pIsStaff(p) {
       return pActive(p) && !pIsEmp(p) && !pIsDev(p);
     }
 
+    // Safely resolve companyId even when field is absent, null, or empty string
+    function docCompany(data) {
+      return ('companyId' in data && data.companyId is string && data.companyId != '')
+        ? data.companyId
+        : 'company_default';
+    }
+
     function pCompany(p) {
-      return p.get('companyId', 'company_default');
+      return docCompany(p);
     }
 
     function pEmailLower(p) {
@@ -76,9 +95,9 @@ service cloud.firestore {
         (pIsStaff(p) && ('permissions' in p) && (p.permissions is map) && p.permissions.get(permKey, false) == true);
     }
 
-    // Document-level company check for single-doc writes (safely handles legacy docs lacking companyId)
+    // Document-level company check for single-doc writes (safely handles missing/null/empty companyId)
     function pSameCompanyDoc(p, data) {
-      return pIsDev(p) || data.get('companyId', 'company_default') == pCompany(p);
+      return pIsDev(p) || docCompany(data) == pCompany(p);
     }
 
     function pIsEmployeeSelf(hasP, p, empDocId, data) {
@@ -212,7 +231,7 @@ service cloud.firestore {
       let p = hasP ? getProfile() : {};
       return (hasP && (pIsDev(p) || (pSameCompanyDoc(p, resource.data) && pSameCompanyDoc(p, request.resource.data) && pPerm(p, permKey)))) ||
         (pIsOwnEmployeeData(hasP, p, resource.data) &&
-          request.resource.data.get('companyId', 'company_default') == resource.data.get('companyId', 'company_default'));
+          docCompany(request.resource.data) == docCompany(resource.data));
     }
 
     function canCreatePerm2OrOwnEmp(k1, k2) {
@@ -289,13 +308,24 @@ service cloud.firestore {
       );
     }
 
+    function isPrivilegedRole(data) {
+      return strLower(data, 'role') in [
+        'developer', 'dev', 'system provider', 'system provider / developer',
+        'company admin', 'company_admin', 'company owner',
+        'company owner / admin', 'company owner/admin',
+        'admin', 'super admin', 'system super admin'
+      ];
+    }
+
     function canWriteUserProfile(uid) {
       let hasP = hasProfile();
       let p = hasP ? getProfile() : {};
       return isAuthenticated() && (
         request.auth.uid == uid ||
         (hasP && pIsDev(p)) ||
-        (hasP && pIsAdmin(p) && pSameCompanyDoc(p, request.resource.data))
+        (hasP && pIsAdmin(p) && pSameCompanyDoc(p, request.resource.data)) ||
+        (hasP && pPerm(p, 'users') && pSameCompanyDoc(p, request.resource.data) &&
+          !isPrivilegedRole(request.resource.data))
       );
     }
 
@@ -349,6 +379,7 @@ service cloud.firestore {
         !hasP ||
         pIsDev(p) ||
         resource.data.email == p.get('email', '__none__') ||
+        (authEmailLower() != '__no_auth_email__' && resource.data.email == request.auth.token.email) ||
         (resource.data.companyId == pCompany(p) && pPerm(p, 'users'))
       );
     }
@@ -359,7 +390,7 @@ service cloud.firestore {
       return hasP && (
         pIsDev(p) ||
         (pPerm(p, 'users') && pSameCompanyDoc(p, request.resource.data) &&
-          !(request.resource.data.get('role', '') in ['Developer', 'Company Admin', 'Admin', 'Super Admin', 'System Super Admin']))
+          !isPrivilegedRole(request.resource.data))
       );
     }
 
@@ -372,12 +403,12 @@ service cloud.firestore {
         (resource.data.email == p.get('email', '__none__') &&
           request.resource.data.email == resource.data.email &&
           request.resource.data.get('role', '') == resource.data.get('role', '') &&
-          request.resource.data.get('companyId', '') == resource.data.get('companyId', '') &&
+          docCompany(request.resource.data) == docCompany(resource.data) &&
           request.resource.data.get('status', 'Active') == resource.data.get('status', 'Active')) ||
         // Company Admin / users-perm staff manages Company Users inside their own company
         (pPerm(p, 'users') && pSameCompanyDoc(p, resource.data) && pSameCompanyDoc(p, request.resource.data) &&
-          !(resource.data.get('role', '') in ['Developer', 'Company Admin', 'Admin', 'Super Admin', 'System Super Admin']) &&
-          !(request.resource.data.get('role', '') in ['Developer', 'Company Admin', 'Admin', 'Super Admin', 'System Super Admin']))
+          !isPrivilegedRole(resource.data) &&
+          !isPrivilegedRole(request.resource.data))
       );
     }
 
@@ -387,7 +418,7 @@ service cloud.firestore {
       return hasP && (
         pIsDev(p) ||
         (pPerm(p, 'users') && pSameCompanyDoc(p, resource.data) &&
-          !(resource.data.get('role', '') in ['Developer', 'Company Admin', 'Admin', 'Super Admin', 'System Super Admin']))
+          !isPrivilegedRole(resource.data))
       );
     }
 
@@ -547,7 +578,7 @@ service cloud.firestore {
       return (hasP && (pIsDev(p) || (pSameCompanyDoc(p, resource.data) && pSameCompanyDoc(p, request.resource.data) &&
         (pPerm(p, 'notifications') || pPerm(p, 'dashboard'))))) ||
         (pIsOwnEmployeeData(hasP, p, resource.data) &&
-          request.resource.data.get('companyId', 'company_default') == resource.data.get('companyId', 'company_default'));
+          docCompany(request.resource.data) == docCompany(resource.data));
     }
 
     match /notifications/{docId} {

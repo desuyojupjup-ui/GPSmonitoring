@@ -164,48 +164,207 @@ export const createSecondaryAuthUser = async (email, password) => {
   }
 };
 
-// ── Guarantee an Active Firebase Auth Session so Firestore Rules Never Fail with permission-denied ──
+// ── Guarantee an Active Firebase Auth Session & Synced user_profiles/{uid} ──
 let _authEnsurePromise = null;
+let _lastSyncedProfileKey = null;
 
-export const ensureAdminAuthSession = async () => {
+function normalizeProfileAccount(account = {}) {
+  const roleLower = String(account.role || '').trim().toLowerCase();
+  const isDev = roleLower.includes('developer') || roleLower === 'dev' || roleLower.includes('provider');
+  const isEmp = roleLower === 'employee';
+  const isAdmin = !isDev && !isEmp && (
+    roleLower.includes('company admin') ||
+    roleLower === 'company_admin' ||
+    roleLower.includes('company owner') ||
+    roleLower.includes('super') ||
+    roleLower === 'admin'
+  );
+  const normalizedRole = isDev ? 'Developer' : isEmp ? 'Employee' : isAdmin ? 'Company Admin' : 'Company User';
+  const rawCompId = typeof account.companyId === 'string' ? account.companyId.trim() : '';
+  const normalizedCompanyId = isDev ? null : (rawCompId || 'company_default');
+  const rawStatus = typeof account.status === 'string' ? account.status.trim() : '';
+  const normalizedStatus = rawStatus || 'Active';
+
+  return {
+    ...account,
+    role: normalizedRole,
+    companyId: normalizedCompanyId,
+    companyName: isDev
+      ? 'SUBAI System Provider'
+      : (account.companyName && account.companyName !== 'All Companies' ? account.companyName : 'Default Organization'),
+    status: normalizedStatus,
+  };
+}
+
+function readStoredAdminSession() {
+  if (typeof window === 'undefined' || !window.localStorage) return null;
+  try {
+    const raw = localStorage.getItem('subai_admin_user');
+    return raw ? JSON.parse(raw) : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function computeProfileSyncKey(authUid, norm) {
+  let permsKey = '';
+  try {
+    permsKey = norm.permissions ? JSON.stringify(norm.permissions) : '';
+  } catch (_) {}
+  return `${authUid}|${(norm.email || '').trim().toLowerCase()}|${norm.role}|${norm.companyId ?? 'null'}|${norm.status}|${permsKey}`;
+}
+
+// Helper: Sync authenticated user profile into Firestore user_profiles/{authUid} for Security Rules lookup
+export async function syncUserProfileForSecurityRules(authUid, account, { force = false } = {}) {
+  if (!isRealFirebaseConfigured || !db || !authUid || !account) return false;
+  try {
+    const norm = normalizeProfileAccount(account);
+    const syncKey = computeProfileSyncKey(authUid, norm);
+    const isCurrentUid = auth?.currentUser?.uid === authUid;
+    if (!force && isCurrentUid && _lastSyncedProfileKey === syncKey) {
+      return true;
+    }
+
+    const profileDoc = {
+      uid: authUid,
+      authUid,
+      userDocId: norm.id || authUid,
+      name: norm.name || norm.displayName || norm.email?.split('@')[0] || 'User',
+      email: (norm.email || '').trim().toLowerCase(),
+      role: norm.role,
+      jobTitle: norm.jobTitle || norm.role || 'Staff',
+      companyId: norm.companyId,
+      companyName: norm.companyName,
+      permissions: norm.permissions || null,
+      status: norm.status,
+      access: norm.access || '',
+      lastLogin: new Date().toISOString(),
+      updatedAt: realServerTimestamp(),
+    };
+    await realSetDoc(realDoc(db, 'user_profiles', authUid), profileDoc, { merge: true });
+    if (isCurrentUid) {
+      _lastSyncedProfileKey = syncKey;
+    }
+    return true;
+  } catch (err) {
+    console.warn('[SubAi Auth] user_profiles sync notice:', err?.code || err?.message);
+    return false;
+  }
+}
+
+// Re-verify & heal user_profiles/{auth.currentUser.uid} from authoritative Firestore 'users' doc
+export async function ensureUserProfileSynced({ force = false, accountOverride = null } = {}) {
+  if (!isRealFirebaseConfigured || !db || !auth?.currentUser?.uid) return false;
+  const authUid = auth.currentUser.uid;
+  const authEmail = (auth.currentUser.email || '').trim().toLowerCase();
+  const saved = accountOverride || readStoredAdminSession();
+  const targetEmail = (saved?.email || authEmail || '').trim().toLowerCase();
+  if (!targetEmail) return false;
+
+  if (!force && saved) {
+    const preNorm = normalizeProfileAccount(saved);
+    const preKey = computeProfileSyncKey(authUid, preNorm);
+    if (_lastSyncedProfileKey === preKey) return true;
+  }
+
+  let authoritative = null;
+  if (force || !saved || !saved.role || (saved.role !== 'Developer' && !saved.companyId)) {
+    authoritative = await findFirestoreUserByEmail(targetEmail).catch(() => null);
+  } else if (authEmail === 'admin@geostride.com' && targetEmail !== 'admin@geostride.com') {
+    authoritative = await findFirestoreUserByEmail(targetEmail).catch(() => null);
+  }
+
+  if (!authoritative && targetEmail) {
+    const bootstrap = PLATFORM_BOOTSTRAP_ACCOUNTS.find((a) => a.email === targetEmail);
+    if (bootstrap && !saved) authoritative = { ...bootstrap };
+  }
+
+  const sourceAccount = authoritative
+    ? { ...(saved || {}), ...authoritative }
+    : (saved || { email: targetEmail, role: 'Company User', companyId: 'company_default', status: 'Active' });
+
+  let synced = await syncUserProfileForSecurityRules(authUid, sourceAccount, { force });
+
+  // If initial lookup failed because user_profiles/{authUid} previously held another user's email/company,
+  // now that user_profiles/{authUid} holds targetEmail, re-fetch authoritative 'users' doc and re-sync.
+  if (synced && !authoritative && force && targetEmail) {
+    const refetched = await findFirestoreUserByEmail(targetEmail).catch(() => null);
+    if (refetched) {
+      authoritative = refetched;
+      synced = await syncUserProfileForSecurityRules(authUid, { ...(saved || {}), ...refetched }, { force: true });
+    }
+  }
+
+  // Backfill authUid on Firestore users/{id} when signed in with the user's real Firebase Auth account
+  if (synced && authoritative?.id && authEmail && authEmail === targetEmail && authoritative.authUid !== authUid) {
+    realUpdateDoc(realDoc(db, 'users', authoritative.id), { authUid }).catch(() => {});
+  }
+
+  return synced;
+}
+
+export const ensureAdminAuthSession = async ({ skipProfileSync = false } = {}) => {
   if (!isRealFirebaseConfigured || !auth) return null;
-  if (auth.currentUser) return auth.currentUser;
+  if (auth.currentUser) {
+    if (!skipProfileSync) {
+      await ensureUserProfileSynced().catch(() => {});
+    }
+    return auth.currentUser;
+  }
   if (_authEnsurePromise) return _authEnsurePromise;
 
   _authEnsurePromise = (async () => {
     try {
-      // Wait briefly for Firebase Auth persistence to restore an existing user session
+      // Wait reliably for Firebase Auth IndexedDB persistence to restore an existing user session
       const restored = await new Promise((resolve) => {
         let settled = false;
-        const timer = setTimeout(() => {
-          if (!settled) { settled = true; resolve(auth.currentUser || null); }
-        }, 1200);
-        const unsub = realOnAuthStateChanged(auth, (u) => {
+        const finish = (u) => {
           if (!settled) {
             settled = true;
             clearTimeout(timer);
-            unsub();
-            resolve(u || null);
+            try { unsub(); } catch (_) {}
+            resolve(u || auth.currentUser || null);
           }
+        };
+        const timer = setTimeout(() => finish(auth.currentUser || null), 4000);
+        let unsub = () => {};
+        if (typeof auth.authStateReady === 'function') {
+          auth.authStateReady()
+            .then(() => finish(auth.currentUser || null))
+            .catch(() => {});
+        }
+        unsub = realOnAuthStateChanged(auth, (u) => {
+          if (u) finish(u);
         });
       });
-      if (restored) return restored;
 
-      // Fallback gateway authentication only if the admin session exists in UI but Firebase Auth wasn't restored
-      const savedSession = typeof window !== 'undefined' ? localStorage.getItem('subai_admin_user') : null;
-      if (savedSession) {
-        try {
-          const parsed = JSON.parse(savedSession);
-          if (parsed?.email && parsed?.password) {
-            const cred = await realSignInWithEmailAndPassword(auth, parsed.email.trim().toLowerCase(), parsed.password).catch(() => null);
-            if (cred?.user) return cred.user;
+      if (restored) {
+        if (!skipProfileSync) {
+          await ensureUserProfileSynced().catch(() => {});
+        }
+        return restored;
+      }
+
+      // Fallback gateway authentication only if UI session exists in localStorage but Firebase Auth wasn't restored
+      const saved = readStoredAdminSession();
+      if (saved) {
+        if (saved?.email && saved?.password) {
+          const cred = await realSignInWithEmailAndPassword(auth, saved.email.trim().toLowerCase(), saved.password).catch(() => null);
+          if (cred?.user) {
+            if (!skipProfileSync) {
+              await ensureUserProfileSynced({ force: true, accountOverride: saved }).catch(() => {});
+            }
+            return cred.user;
           }
-        } catch (_) {}
+        }
         try {
           const cred = await realSignInWithEmailAndPassword(auth, 'admin@geostride.com', 'password123');
+          if (cred?.user && !skipProfileSync) {
+            await ensureUserProfileSynced({ force: true, accountOverride: saved }).catch(() => {});
+          }
           return cred?.user || null;
         } catch (gwErr) {
-          console.warn('[SubAi Auth] Gateway auth fallback notice:', gwErr?.message);
+          console.warn('[SubAi Auth] Gateway auth fallback notice:', gwErr?.code || gwErr?.message);
         }
       }
       return auth.currentUser || null;
@@ -216,32 +375,6 @@ export const ensureAdminAuthSession = async () => {
 
   return _authEnsurePromise;
 };
-
-// Helper: Sync authenticated user profile into Firestore users/{authUid} for Security Rules lookup
-async function syncUserProfileForSecurityRules(authUid, account) {
-  if (!isRealFirebaseConfigured || !db || !authUid || !account) return;
-  try {
-    const profileDoc = {
-      uid: authUid,
-      authUid,
-      userDocId: account.id || authUid,
-      name: account.name || account.displayName || account.email?.split('@')[0] || 'User',
-      email: (account.email || '').trim().toLowerCase(),
-      role: account.role || 'Company User',
-      jobTitle: account.jobTitle || account.role || 'Staff',
-      companyId: account.companyId ?? null,
-      companyName: account.companyName || (account.companyId ? '' : 'All Companies'),
-      permissions: account.permissions || null,
-      status: account.status || 'Active',
-      access: account.access || '',
-      lastLogin: new Date().toISOString(),
-      updatedAt: realServerTimestamp(),
-    };
-    await realSetDoc(realDoc(db, 'user_profiles', authUid), profileDoc, { merge: true });
-  } catch (err) {
-    console.warn('[SubAi Auth] user_profiles sync notice:', err?.message);
-  }
-}
 
 // Helper: Look up user record directly in Firestore 'users' collection (single source of truth)
 async function findFirestoreUserByEmail(cleanEmail) {
@@ -254,15 +387,19 @@ async function findFirestoreUserByEmail(cleanEmail) {
       return { id: d.id, ...d.data() };
     }
     // Case-insensitive scan fallback in case legacy record stored mixed-case email
-    const allSnap = await realGetDocs(realCollection(db, 'users'));
-    for (const docSnap of allSnap.docs) {
-      const d = docSnap.data();
-      if ((d.email || '').trim().toLowerCase() === cleanEmail) {
-        return { id: docSnap.id, ...d };
+    try {
+      const allSnap = await realGetDocs(realCollection(db, 'users'));
+      for (const docSnap of allSnap.docs) {
+        const d = docSnap.data();
+        if ((d.email || '').trim().toLowerCase() === cleanEmail) {
+          return { id: docSnap.id, ...d };
+        }
       }
+    } catch (_) {
+      // Non-admin/non-users-perm accounts cannot scan full users collection; exact email query above is sufficient
     }
   } catch (err) {
-    console.warn('[SubAi Auth] Firestore users lookup warning:', err?.message);
+    console.warn('[SubAi Auth] Firestore users lookup warning:', err?.code || err?.message);
   }
   return null;
 }
@@ -281,7 +418,8 @@ export const authenticateAdminUser = async (email, password) => {
       nativeAuthUser = res?.user || null;
     } catch (_) {
       // User may exist in Firestore 'users' with updated password or not provisioned in Firebase Auth yet
-      if (!auth.currentUser) {
+      const currentEmail = (auth.currentUser?.email || '').trim().toLowerCase();
+      if (!auth.currentUser || (currentEmail !== cleanEmail && currentEmail !== 'admin@geostride.com')) {
         try {
           await realSignInWithEmailAndPassword(auth, 'admin@geostride.com', 'password123');
         } catch (__) {}
@@ -418,19 +556,21 @@ export const authenticateAdminUser = async (email, password) => {
     } catch (_) {}
   }
 
-  // Update lastLogin directly in Firestore
+  // Update lastLogin & authUid directly in Firestore (only save authUid when it belongs to this user, not shared gateway)
   const nowIso = new Date().toISOString();
+  const isOwnNativeAuth = Boolean(nativeAuthUser?.uid && (nativeAuthUser.email || '').trim().toLowerCase() === cleanEmail);
   if (isRealFirebaseConfigured && db && account.id) {
     try {
       await realUpdateDoc(realDoc(db, 'users', account.id), {
         lastLogin: nowIso,
-        ...(nativeAuthUser?.uid ? { authUid: nativeAuthUser.uid } : {}),
+        ...(isOwnNativeAuth ? { authUid: nativeAuthUser.uid } : {}),
       }).catch(() => {});
     } catch (_) {}
   }
 
+  _lastSyncedProfileKey = null;
   const activeAuthUid = nativeAuthUser?.uid || auth?.currentUser?.uid || account.id;
-  await syncUserProfileForSecurityRules(activeAuthUid, account);
+  await syncUserProfileForSecurityRules(activeAuthUid, account, { force: true });
 
   // Align Firestore tenant query scope synchronously before React navigates to portal routes
   setActiveTenantScope({
@@ -480,6 +620,7 @@ export const sendPasswordResetEmail = async (authInstance, email) => {
 };
 
 export const signOut = async (authInstance) => {
+  _lastSyncedProfileKey = null;
   if (typeof window !== 'undefined') {
     localStorage.removeItem('subai_admin_user');
     localStorage.removeItem('subai_active_company_id');
@@ -504,6 +645,7 @@ export const saveRegisteredAdminAccounts = () => {};
 
 export const registerAdminUser = async ({
   id,
+  authUid = null,
   name,
   email,
   password,
@@ -524,18 +666,37 @@ export const registerAdminUser = async ({
     provisionedUid = prov?.uid || null;
   }
 
+  // Preserve existing authUid when editing an existing account so user_profiles/{authUid} stays in sync
+  let resolvedAuthUid = provisionedUid || authUid || null;
+  if (!resolvedAuthUid && id) {
+    try {
+      const existingSnap = await realGetDoc(realDoc(db, 'users', id));
+      if (existingSnap.exists()) {
+        resolvedAuthUid = existingSnap.data()?.authUid || null;
+      }
+    } catch (_) {}
+  }
+
+  const normalized = normalizeProfileAccount({
+    role,
+    companyId,
+    companyName,
+    status,
+    permissions,
+  });
+
   const userPayload = {
     name: (name || cleanEmail.split('@')[0]).trim(),
     email: cleanEmail,
     ...(password ? { password } : {}),
-    role,
-    jobTitle: jobTitle || role,
-    companyId: companyId ?? null,
-    companyName: companyName || '',
+    role: normalized.role,
+    jobTitle: jobTitle || normalized.role,
+    companyId: normalized.companyId,
+    companyName: companyName || normalized.companyName || '',
     permissions: permissions || null,
-    access: access || role,
-    status: status || 'Active',
-    ...(provisionedUid ? { authUid: provisionedUid } : {}),
+    access: access || normalized.role,
+    status: normalized.status,
+    ...(resolvedAuthUid ? { authUid: resolvedAuthUid } : {}),
     updatedAt: realServerTimestamp(),
   };
 
@@ -551,13 +712,13 @@ export const registerAdminUser = async ({
     docId = ref.id;
   }
 
-  if (provisionedUid) {
-    await syncUserProfileForSecurityRules(provisionedUid, { id: docId, ...userPayload });
+  if (resolvedAuthUid) {
+    await syncUserProfileForSecurityRules(resolvedAuthUid, { id: docId, ...userPayload }, { force: true });
   }
 
   return {
     user: {
-      uid: provisionedUid || docId,
+      uid: resolvedAuthUid || docId,
       id: docId,
       ...userPayload,
       displayName: userPayload.name,
@@ -896,22 +1057,57 @@ export const onSnapshot = (_q, _success, _error) => {
   };
 };
 
+function isPermissionDeniedError(err) {
+  if (!err) return false;
+  const code = String(err.code || '').toLowerCase();
+  const msg = String(err.message || '').toLowerCase();
+  return code === 'permission-denied' || msg.includes('missing or insufficient permissions');
+}
+
+async function executeWriteWithPermissionRecovery(writeOp) {
+  const activeUser = await ensureAdminAuthSession();
+  if (isRealFirebaseConfigured && !activeUser && !auth?.currentUser) {
+    const err = new Error('Your login session has expired on this device. Please sign out and sign in again.');
+    err.code = 'auth/session-expired';
+    throw err;
+  }
+
+  // If this tab is using the shared gateway fallback account while logged into a different portal account,
+  // make sure user_profiles/{gatewayUid} matches the active portal user before writing.
+  const currentAuthEmail = (auth?.currentUser?.email || '').trim().toLowerCase();
+  const saved = readStoredAdminSession();
+  const savedEmail = (saved?.email || '').trim().toLowerCase();
+  if (currentAuthEmail === 'admin@geostride.com' && savedEmail && savedEmail !== 'admin@geostride.com') {
+    await ensureUserProfileSynced({ force: true, accountOverride: saved }).catch(() => {});
+  }
+
+  try {
+    return await writeOp();
+  } catch (err) {
+    if (!isPermissionDeniedError(err) || !auth?.currentUser) {
+      throw err;
+    }
+    // Self-heal once from authoritative Firestore 'users' doc in case user_profiles/{uid} was stale or overwritten
+    const healed = await ensureUserProfileSynced({ force: true }).catch(() => false);
+    if (!healed) {
+      throw err;
+    }
+    return await writeOp();
+  }
+}
+
 export const addDoc = async (_col, _data) => {
-  await ensureAdminAuthSession();
-  return await realAddDoc(_col, _data);
+  return await executeWriteWithPermissionRecovery(() => realAddDoc(_col, _data));
 };
 
 export const updateDoc = async (_docRef, _data) => {
-  await ensureAdminAuthSession();
-  return await realUpdateDoc(_docRef, _data);
+  return await executeWriteWithPermissionRecovery(() => realUpdateDoc(_docRef, _data));
 };
 
 export const setDoc = async (_docRef, _data, _options = {}) => {
-  await ensureAdminAuthSession();
-  return await realSetDoc(_docRef, _data, _options);
+  return await executeWriteWithPermissionRecovery(() => realSetDoc(_docRef, _data, _options));
 };
 
 export const deleteDoc = async (_docRef) => {
-  await ensureAdminAuthSession();
-  return await realDeleteDoc(_docRef);
+  return await executeWriteWithPermissionRecovery(() => realDeleteDoc(_docRef));
 };

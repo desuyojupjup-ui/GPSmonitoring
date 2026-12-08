@@ -338,7 +338,11 @@ export default function UsersRoles() {
           ...payload,
           updatedAt: new Date().toISOString(),
         });
-        await registerAdminUser({ ...payload, id: editId }).catch(() => {});
+        await registerAdminUser({
+          ...payload,
+          id: editId,
+          authUid: existingRow?.authUid || null,
+        }).catch(() => {});
         showToast('User Updated', `Updated ${payload.name} (${finalPosition}) — ${enabledPermCount} module permissions active.`, 'success');
       } else {
         await registerAdminUser(payload);

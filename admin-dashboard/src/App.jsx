@@ -28,7 +28,7 @@ import FloatingChatButton from './components/FloatingChatButton';
 
 import { isPathAllowedForUser, isDeveloper } from './utils/roles';
 import { CompanyProvider } from './utils/companyContext';
-import { db, auth, collection, onSnapshot, query, where, signOut as fbSignOut, ensureAdminAuthSession } from './firebase';
+import { db, auth, collection, onSnapshot, query, where, signOut as fbSignOut, ensureAdminAuthSession, syncUserProfileForSecurityRules } from './firebase';
 
 const RoleRoute = ({ path, element, user }) => {
   if (!isPathAllowedForUser(user, path)) {
@@ -92,8 +92,15 @@ function AppContent() {
               avatarColor: live.avatarColor || prev.avatarColor,
             };
             if (JSON.stringify(merged) === JSON.stringify(prev)) return prev;
+            if (auth?.currentUser?.uid) {
+              syncUserProfileForSecurityRules(auth.currentUser.uid, merged).catch(() => {});
+            }
             return merged;
           });
+          // Ensure user_profiles/{auth.currentUser.uid} stays aligned with live Firestore role/permissions/companyId
+          if (auth?.currentUser?.uid) {
+            syncUserProfileForSecurityRules(auth.currentUser.uid, live).catch(() => {});
+          }
         }
       }, () => {});
     } catch (_) {}

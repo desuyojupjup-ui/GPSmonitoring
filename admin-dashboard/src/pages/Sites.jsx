@@ -98,7 +98,7 @@ const MapClickHandler = ({ onMapClick }) => {
 };
 
 export default function Sites() {
-  const { matchesCompany, stampCompany } = useCompany();
+  const { activeCompanyId, matchesCompany, stampCompany } = useCompany();
   const [rawSites, setRawSites] = useState([]);
   const [rawEmployees, setRawEmployees] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -147,7 +147,7 @@ export default function Sites() {
     } catch (e) {
       setLoading(false);
     }
-  }, []);
+  }, [activeCompanyId]);
 
   const totalSites = sites.length || 1;
   const activeSitesCount = sites.filter(s => s.status === 'Active' || !s.status).length;
@@ -333,7 +333,20 @@ export default function Sites() {
     setIsSaving(true);
     
     try {
-      const finalForm = stampCompany({ ...form, radius: (form.radius || 100) + 'm' });
+      const { id: _stripId, ...rawFields } = form || {};
+      const cleanFields = Object.fromEntries(
+        Object.entries(rawFields).filter(([, v]) => v !== undefined)
+      );
+      const parsedLat = Number(cleanFields.lat);
+      const parsedLng = Number(cleanFields.lng);
+      const finalForm = stampCompany({
+        ...cleanFields,
+        name: String(cleanFields.name || '').trim(),
+        address: String(cleanFields.address || '').trim(),
+        lat: Number.isFinite(parsedLat) ? parsedLat : 14.610,
+        lng: Number.isFinite(parsedLng) ? parsedLng : 120.985,
+        radius: (cleanFields.radius || 100) + 'm',
+      });
       if (editId) {
         await updateDoc(doc(db, 'Sites', editId), finalForm);
         showToast('Site Updated', 'Site details saved successfully.', 'success');
@@ -346,7 +359,11 @@ export default function Sites() {
       setModal(false);
     } catch (e) {
       console.warn('Save site error:', e);
-      showToast('Save Failed', e.message || 'Failed to save site', 'error');
+      const rawMsg = e?.message || 'Failed to save site';
+      const friendlyMsg = (e?.code === 'permission-denied' || rawMsg.toLowerCase().includes('missing or insufficient permissions'))
+        ? 'Missing or insufficient permissions. Ensure your account has Worksites access (or sign out and sign in again to refresh your session).'
+        : rawMsg;
+      showToast('Save Failed', friendlyMsg, 'error');
     } finally {
       setIsSaving(false);
     }
