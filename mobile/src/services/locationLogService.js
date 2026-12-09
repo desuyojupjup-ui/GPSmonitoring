@@ -227,6 +227,9 @@ class LocationLogService {
 
     if (resolvedEmployee?.id && !String(resolvedEmployee.id).startsWith('emp_current')) {
       updateDoc(doc(db, 'employees', resolvedEmployee.id), {
+        gpsDisabled: true,
+        locationEnabled: false,
+        isLocationTrackingActive: false,
         locationTrackingStatus: 'Location Tracking Disabled',
         locationTrackingReason: reason,
         locationUnavailableSince: new Date().toISOString(),
@@ -255,6 +258,9 @@ class LocationLogService {
 
       if (resolvedEmployee?.id && !String(resolvedEmployee.id).startsWith('emp_current')) {
         updateDoc(doc(db, 'employees', resolvedEmployee.id), {
+          gpsDisabled: false,
+          locationEnabled: true,
+          isLocationTrackingActive: Boolean(this.isRecording && session),
           locationTrackingStatus: 'Active',
           locationTrackingReason: null,
           locationUnavailableSince: null,

@@ -511,8 +511,8 @@ export default function Attendance() {
             0
           );
           const diffMs = checkInDate.getTime() - shiftStartDt.getTime();
-          const mins = Math.round(diffMs / 60000);
-          if (mins >= 15) {
+          const mins = Math.floor(diffMs / 60000);
+          if (mins >= 1) {
             isCalculatedLate = true;
             calcMinutesLate = mins;
           }
@@ -647,7 +647,14 @@ export default function Attendance() {
       check_out_date: outInfo.date,
       duration:      raw.duration || (isMissed ? '0m' : getDuration(raw.timeIn || raw.checkIn || raw.check_in, raw.timeOut || raw.checkOut || raw.check_out)) || '—',
       scheduledEnd:  raw.scheduledEnd || null,
-      status:        raw.status || (isLateCheckOut ? 'Late Checkout' : 'On Site'),
+      status: (() => {
+        const rawSt = raw.status || (isLateCheckOut ? 'Late Checkout' : 'On Site');
+        const hasOut = Boolean(raw.timeOut || raw.checkOut || raw.check_out || raw.out);
+        if (isLateCheckIn && !hasOut && ['on site', 'present', 'on duty', 'checked in'].includes(String(rawSt).trim().toLowerCase())) {
+          return 'Late';
+        }
+        return rawSt;
+      })(),
       verification:  raw.verification || (isMissed ? 'No Show' : (raw.inFence === false ? 'GPS Geofence' : 'GPS Check-In')),
       siteVisits:    Array.isArray(raw.siteVisits) ? raw.siteVisits : [],
       visitedSites:  Array.isArray(raw.visitedSites) ? raw.visitedSites : [],

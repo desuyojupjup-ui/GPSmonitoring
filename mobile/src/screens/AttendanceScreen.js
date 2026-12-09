@@ -125,12 +125,33 @@ function formatMinutesToHoursMins(val) {
 
 function RecordCard({ record, onCheckOut }) {
   const isMissed = record.status === 'Missed Shift' || record.status === 'Absent' || record.status === 'Missed';
-  const ss = statusStyle(record.status);
-  const canCheckOut = (record.status === 'On Site' || record.status === 'Late') && !record.timeOut;
-  const lateDurationStr = record.minutesLate > 0 ? formatMinutesToHoursMins(record.minutesLate) : '';
-  const statusLabel = (record.status === 'Late' && lateDurationStr)
-    ? `Late (+${lateDurationStr})`
+  const rawInTs = record.timeIn || record.checkIn || record.check_in;
+  const computedLate = (!isMissed && record.shift && rawInTs)
+    ? checkLateCheckIn(record.shift, rawInTs, 0)
+    : { isLate: false, minutesLate: 0 };
+  const isLateRec = Boolean(
+    !isMissed && (
+      record.status === 'Late' ||
+      record.isLate === true ||
+      record.late === true ||
+      (Number(record.minutesLate) >= 1) ||
+      computedLate.isLate
+    )
+  );
+  const effMinutesLate = Number(record.minutesLate) > 0
+    ? Number(record.minutesLate)
+    : (computedLate.minutesLate > 0 ? computedLate.minutesLate : 0);
+  const effectiveStatus = (isLateRec && !record.timeOut && (record.status === 'On Site' || record.status === 'Present' || !record.status))
+    ? 'Late'
     : (record.status || 'Present');
+  const ss = statusStyle(effectiveStatus);
+  const canCheckOut = (effectiveStatus === 'On Site' || effectiveStatus === 'Late') && !record.timeOut;
+  const lateDurationStr = effMinutesLate > 0 ? formatMinutesToHoursMins(effMinutesLate) : '';
+  const statusLabel = (effectiveStatus === 'Late' && lateDurationStr)
+    ? `Late (+${lateDurationStr})`
+    : (isLateRec && lateDurationStr && effectiveStatus !== 'Late')
+      ? `${effectiveStatus} • Late (+${lateDurationStr})`
+      : effectiveStatus;
   return (
     <View style={styles.recordCard}>
       <View style={styles.recordTop}>
@@ -479,12 +500,13 @@ export default function AttendanceScreen({ navigation, route, user: propUser }) 
         radius: emp.geofenceRadius || 100,
       };
 
-      const hasEmpShift = emp.shift && emp.shift !== 'Unassigned' && emp.shift !== 'Flexible' && emp.shift !== 'No Shift Scheduled';
-      const shiftToUse = hasEmpShift ? emp.shift : (emp.scheduledShift || 'Flexible');
+      const resolvedSchedShift = resolveShift(activeAssignmentRef.current || activeAssignment, emp);
+      const hasEmpShift = Boolean(resolvedSchedShift && resolvedSchedShift !== 'Unassigned' && resolvedSchedShift !== 'Flexible' && resolvedSchedShift !== 'No Shift Scheduled');
+      const shiftToUse = hasEmpShift ? resolvedSchedShift : (emp.shift || emp.scheduledShift || 'Flexible');
       let isLate = false;
-      let lateInfo = { isLate: false, minutesLate: 0 };
+      let lateInfo = { isLate: false, minutesLate: 0, shiftStartStr: '' };
       if (hasEmpShift && shiftToUse !== 'Flexible') {
-        lateInfo = checkLateCheckIn(shiftToUse, new Date(), 15);
+        lateInfo = checkLateCheckIn(shiftToUse, new Date(), 0);
         isLate = Boolean(lateInfo.isLate);
       }
       const statusText = isLate ? 'Late' : 'On Site';
@@ -526,7 +548,38 @@ export default function AttendanceScreen({ navigation, route, user: propUser }) 
         await setDoc(doc(db, 'attendance', attId), { ...attData, id: attId, attendanceId: attId }, { merge: true }).catch(() => { });
       }
 
-      Alert.alert('✅ Checked In', `Recorded at ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true })} at ${resolvedSiteName}`);
+      const checkInTimeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true });
+      if (isLate) {
+        Alert.alert(
+          'Late Check-In Recorded',
+          `Recorded at ${checkInTimeStr} (${lateInfo.minutesLate} min${lateInfo.minutesLate === 1 ? '' : 's'} late — Shift started at ${lateInfo.shiftStartStr || 'scheduled time'}) at ${resolvedSiteName}.`
+        );
+        addDoc(collection(db, 'notifications'), {
+          companyId,
+          title: `Late Check-In: ${emp.name}`,
+          message: `${emp.name} checked in ${lateInfo.minutesLate} min${lateInfo.minutesLate === 1 ? '' : 's'} late at ${checkInTimeStr} (Scheduled start: ${lateInfo.shiftStartStr || 'Scheduled Shift'}) at ${resolvedSiteName}.`,
+          type: 'Attendance',
+          eventType: 'LATE_CHECK_IN',
+          category: 'Attendance',
+          severity: lateInfo.minutesLate >= 15 ? 'High' : 'Medium',
+          employeeId: emp.id,
+          employeeUid: auth.currentUser?.uid || emp.uid || emp.id,
+          employeeName: emp.name,
+          employeeEmail: emp.email || currentEmail,
+          email: emp.email || currentEmail,
+          siteName: resolvedSiteName,
+          attendanceId: attId || null,
+          minutesLate: lateInfo.minutesLate,
+          scheduledStart: lateInfo.shiftStartStr || null,
+          targetRole: 'All',
+          read: false,
+          persistent: true,
+          timestamp: serverTimestamp(),
+          createdAt: Date.now(),
+        }).catch(() => {});
+      } else {
+        Alert.alert('✅ Checked In', `Recorded at ${checkInTimeStr} at ${resolvedSiteName}`);
+      }
 
       try {
         await addDoc(collection(db, 'ActivityLogs'), {

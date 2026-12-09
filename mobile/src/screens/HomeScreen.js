@@ -1465,13 +1465,13 @@ export default function HomeScreen({ navigation, route, user: propUser }) {
       const shiftToUse = hasScheduledShift ? scheduledShift : (assignment?.shift || employee?.shift || 'Flexible');
 
       let isLate = false;
-      let lateInfo = { isLate: false, minutesLate: 0 };
+      let lateInfo = { isLate: false, minutesLate: 0, shiftStartStr: '' };
       if (hasScheduledShift && shiftToUse !== 'Flexible') {
-        lateInfo = checkLateCheckIn(shiftToUse, new Date(), 15);
+        lateInfo = checkLateCheckIn(shiftToUse, new Date(), 0);
         isLate = Boolean(lateInfo.isLate);
       }
 
-      const statusText = inFence ? (isLate ? 'Late' : 'On Site') : 'Flagged';
+      const statusText = isLate ? 'Late' : (inFence ? 'On Site' : 'Flagged');
       // Priority for site display:
       // 1. If employee's GPS matches a recognized worksite fence, display that worksite name
       // 2. If out of fence or in field, display the reverse-geocoded active physical location address
@@ -1527,8 +1527,43 @@ export default function HomeScreen({ navigation, route, user: propUser }) {
         await setDoc(doc(db, 'attendance', attId), { ...newAtt, id: attId, attendanceId: attId }, { merge: true }).catch(() => {});
       }
 
-      // Confirm check-in to user immediately
-      Alert.alert('Check In Successful', `Recorded at ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true })}`);
+      // Confirm check-in to user immediately (explicitly notify if Late)
+      const checkInTimeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true });
+      if (isLate) {
+        Alert.alert(
+          'Late Check-In Recorded',
+          `Recorded at ${checkInTimeStr} (${lateInfo.minutesLate} min${lateInfo.minutesLate === 1 ? '' : 's'} late — Shift started at ${lateInfo.shiftStartStr || 'scheduled time'}).`
+        );
+      } else {
+        Alert.alert('Check In Successful', `Recorded at ${checkInTimeStr}`);
+      }
+
+      // Emit persistent Late Check-In notification for Web Admin & Mobile Notifications
+      if (isLate) {
+        addDoc(collection(db, 'notifications'), {
+          companyId,
+          title: `Late Check-In: ${employee.name}`,
+          message: `${employee.name} checked in ${lateInfo.minutesLate} min${lateInfo.minutesLate === 1 ? '' : 's'} late at ${checkInTimeStr} (Scheduled start: ${lateInfo.shiftStartStr || 'Scheduled Shift'}) at ${resolvedSiteName}.`,
+          type: 'Attendance',
+          eventType: 'LATE_CHECK_IN',
+          category: 'Attendance',
+          severity: lateInfo.minutesLate >= 15 ? 'High' : 'Medium',
+          employeeId: employee.id,
+          employeeUid: auth.currentUser?.uid || employee.uid || employee.id,
+          employeeName: employee.name,
+          employeeEmail: employee.email || currentEmail,
+          email: employee.email || currentEmail,
+          siteName: resolvedSiteName,
+          attendanceId: attId || null,
+          minutesLate: lateInfo.minutesLate,
+          scheduledStart: lateInfo.shiftStartStr || null,
+          targetRole: 'All',
+          read: false,
+          persistent: true,
+          timestamp: serverTimestamp(),
+          createdAt: Date.now(),
+        }).catch(() => {});
+      }
 
       // Safely run secondary background logging and sync without risking false error alerts
       try {

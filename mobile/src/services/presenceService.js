@@ -193,22 +193,43 @@ class PresenceService {
       await locationLogService.enforceMonitoringPeriodWindow();
     } catch (_) {}
 
-    // Only actively fetch GPS coordinates when shift monitoring is active (Requirement 10 & 11)
+    // Only actively fetch GPS coordinates when shift monitoring is active AND device Location Services are enabled
     const isActivelyMonitored = locationLogService.isPeriodicLoggingActive();
-    const loc = (isOnline && isActivelyMonitored) ? await this.getQuickLocation() : null;
+    let gpsEnabledNow = true;
+    if (isOnline) {
+      try {
+        const servicesOn = await Location.hasServicesEnabledAsync();
+        const perm = await Location.getForegroundPermissionsAsync();
+        gpsEnabledNow = Boolean(servicesOn && perm?.status === 'granted');
+      } catch (_) {
+        gpsEnabledNow = true;
+      }
+    }
+    const loc = (isOnline && isActivelyMonitored && gpsEnabledNow) ? await this.getQuickLocation() : null;
 
     const now = Date.now();
     const isoString = new Date().toISOString();
 
     const payload = {
       isOnline: Boolean(isOnline),
-      isLocationTrackingActive: Boolean(isOnline && isActivelyMonitored),
+      gpsDisabled: Boolean(isOnline && !gpsEnabledNow),
+      locationEnabled: Boolean(gpsEnabledNow),
+      isLocationTrackingActive: Boolean(isOnline && isActivelyMonitored && gpsEnabledNow),
       lastActive: now,
       lastHeartbeat: now,
       lastHeartbeatAt: serverTimestamp(),
       lastSeen: isoString,
       updatedAt: isoString,
     };
+
+    if (isOnline && !gpsEnabledNow) {
+      payload.locationTrackingStatus = 'Location Tracking Disabled';
+      payload.locationTrackingReason = 'Device Location Services (GPS) turned off';
+    } else if (isOnline && gpsEnabledNow && isActivelyMonitored) {
+      payload.locationTrackingStatus = 'Active';
+      payload.locationTrackingReason = null;
+      payload.locationUnavailableSince = null;
+    }
 
     if (explicitStatus) {
       this.currentStatus = explicitStatus;

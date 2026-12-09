@@ -235,6 +235,19 @@ export default function LiveTracking() {
 
   const getStatus = (emp) => getEmployeeStatus(emp, sites, attendance, assignments);
 
+  const isEmpGpsDisabled = (emp) => {
+    if (!emp) return false;
+    const lbl = String(emp.locationTrackingStatus || '').trim().toLowerCase();
+    return Boolean(
+      emp.gpsDisabled === true ||
+      emp.locationEnabled === false ||
+      lbl.includes('disabled') ||
+      lbl.includes('gps off') ||
+      lbl.includes('unavailable') ||
+      emp.locationUnavailableSince
+    );
+  };
+
   // Requirement 5: Display ONLY Online, On Site, On Duty, In Transit, or Active employees.
   // Offline and Completed employees are automatically removed from Live Tracking.
   const activeEmployees = employees.filter(emp => isLiveTrackableStatus(getStatus(emp)));
@@ -333,9 +346,10 @@ export default function LiveTracking() {
           {/* Employee Marker Pins (Active / Online Employees Only) */}
           {mappable.map(emp => {
             const status = getStatus(emp);
-            const isActiveStatus = isLiveTrackableStatus(status);
+            const gpsOff = isEmpGpsDisabled(emp);
+            const isActiveStatus = isLiveTrackableStatus(status) && !gpsOff;
             const initials = emp.name?.split(' ').map(n => n[0]).join('').toUpperCase() || '?';
-            const color = STATUS_COLORS[status] || '#1E8E3E';
+            const color = gpsOff ? '#DC2626' : (STATUS_COLORS[status] || '#1E8E3E');
             return (
               <Marker
                 key={emp.id}
@@ -355,10 +369,10 @@ export default function LiveTracking() {
                         <div style={{ fontSize: 11, color: '#5F6368' }}>{emp.email || 'Employee'}</div>
                       </div>
                     </div>
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '6px 10px', background: STATUS_BG[status] || '#E6F4EA', borderRadius: 8, fontSize: 11, fontWeight: 600, color }}>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '6px 10px', background: gpsOff ? '#FEE2E2' : (STATUS_BG[status] || '#E6F4EA'), borderRadius: 8, fontSize: 11, fontWeight: 600, color }}>
                       <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                        <span style={{ width: 6, height: 6, borderRadius: '50%', background: color, boxShadow: `0 0 6px ${color}` }} />
-                        {status} (Active)
+                        <span style={{ width: 6, height: 6, borderRadius: '50%', background: color, ...(gpsOff ? {} : { boxShadow: `0 0 6px ${color}` }) }} />
+                        {gpsOff ? `${status} • GPS Off` : `${status} (Active)`}
                       </span>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 10, color: '#5F6368' }}>
                         {emp.workType === 'Mobile Field Employee' ? <Truck size={12} color="#F9AB00" /> : <Building2 size={12} color="#1A73E8" />}
@@ -512,6 +526,7 @@ export default function LiveTracking() {
 
                     {(() => {
                       const trackingLabel = String(selected.locationTrackingStatus || '').trim();
+                      const isGpsDisabled = isEmpGpsDisabled(selected);
                       const isTrackingOff =
                         selected.isLocationTrackingActive === false ||
                         trackingLabel.toLowerCase().startsWith('off') ||
@@ -531,6 +546,25 @@ export default function LiveTracking() {
                               </div>
                             </div>
                             <span style={{ fontSize: 10, color: '#70757A', fontWeight: 600 }}>Closed</span>
+                          </div>
+                        );
+                      }
+
+                      if (isGpsDisabled) {
+                        return (
+                          <div style={{ background: '#FEF2F2', borderRadius: 12, padding: 12, display: 'flex', alignItems: 'center', justifyContent: 'space-between', border: '1px solid #FECACA' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                              <ShieldAlert size={16} color="#DC2626" />
+                              <div>
+                                <div style={{ fontSize: 11, fontWeight: 700, color: '#991B1B' }}>Location / GPS Disabled</div>
+                                <div style={{ fontSize: 10, color: '#B91C1C' }}>
+                                  {selected.locationTrackingReason || 'Device GPS is turned off — showing last known location only'}
+                                </div>
+                              </div>
+                            </div>
+                            <span style={{ fontSize: 10, color: '#991B1B', fontWeight: 700, background: '#FEE2E2', padding: '2px 8px', borderRadius: 10, whiteSpace: 'nowrap' }}>
+                              GPS Off
+                            </span>
                           </div>
                         );
                       }
@@ -581,8 +615,9 @@ export default function LiveTracking() {
                 ) : (
                   filtered.map(emp => {
                     const status = getStatus(emp);
+                    const gpsOff = isEmpGpsDisabled(emp);
                     const isOnline = isLiveTrackableStatus(status);
-                    const color = STATUS_COLORS[status] || '#1E8E3E';
+                    const color = gpsOff ? '#DC2626' : (STATUS_COLORS[status] || '#1E8E3E');
                     const initials = emp.name?.split(' ').map(n => n[0]).join('').toUpperCase() || '?';
                     return (
                       <div
@@ -600,9 +635,14 @@ export default function LiveTracking() {
                         </div>
                         <div style={{ flex: 1, minWidth: 0 }}>
                           <div style={{ fontSize: 14, fontWeight: 600, color: '#202124', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{emp.name}</div>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 3 }}>
-                            <span style={{ width: 6, height: 6, borderRadius: '50%', background: color, ...(isOnline ? { boxShadow: `0 0 5px ${color}` } : {}) }} />
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 3, flexWrap: 'wrap' }}>
+                            <span style={{ width: 6, height: 6, borderRadius: '50%', background: color, ...(isOnline && !gpsOff ? { boxShadow: `0 0 5px ${color}` } : {}) }} />
                             <span style={{ fontSize: 11, color, fontWeight: 600 }}>{status}</span>
+                            {gpsOff && (
+                              <span style={{ fontSize: 10, fontWeight: 700, color: '#991B1B', background: '#FEE2E2', padding: '1px 6px', borderRadius: 8 }}>
+                                GPS Off
+                              </span>
+                            )}
                             <span style={{ color: '#BDC1C6', fontSize: 10 }}>•</span>
                             <div style={{ display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 10, color: '#70757A', fontWeight: 500 }}>
                               {emp.workType === 'Mobile Field Employee' ? (

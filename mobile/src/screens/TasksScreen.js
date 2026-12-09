@@ -237,6 +237,7 @@ export default function TasksScreen({ navigation, route, user: propUser }) {
 
       const getTs = (x) => {
         if (!x) return 0;
+        if (typeof x.assignmentVersion === 'number' && x.assignmentVersion > 0) return x.assignmentVersion;
         if (typeof x.updatedAt === 'number') return x.updatedAt;
         if (typeof x.createdAt === 'number') return x.createdAt;
         if (x.createdAt?.toDate) return x.createdAt.toDate().getTime();
@@ -263,22 +264,31 @@ export default function TasksScreen({ navigation, route, user: propUser }) {
         return getTs(b) - getTs(a);
       });
 
-      // Final filter to strictly exclude any passed assignments and deduplicate records
-      data = deduplicateAssignments(data.filter(item => !isAssignmentDatePassed(item)));
+      // Final filter to strictly exclude cancelled / passed assignments and deduplicate records
+      data = deduplicateAssignments(
+        data.filter(item => {
+          if (!item) return false;
+          const st = String(item.status || '').trim().toLowerCase();
+          if (st === 'cancelled' || st === 'archived') return false;
+          return !isAssignmentDatePassed(item);
+        })
+      );
 
-      // Explode assignments so every assigned site gets its own distinct card
+      // Explode assignments so every assigned site gets its own distinct card (deduplicated by site name, newest assignment wins)
       const exploded = [];
-      const seenSiteKeys = new Set();
+      const seenSiteNames = new Set();
 
       const addCard = (rawSiteName, asgDoc, isVirtual = false) => {
         if (!rawSiteName || typeof rawSiteName !== 'string') return;
         const clean = rawSiteName.trim();
         if (!clean || clean.toLowerCase() === 'unassigned' || clean.toLowerCase() === 'none') return;
 
-        const docId = asgDoc?.id || (isVirtual ? `virtual_${clean.toLowerCase().replace(/\s+/g, '_')}` : 'asg');
-        const key = `${docId}_${clean.toLowerCase().replace(/\s+/g, '_')}`;
-        if (seenSiteKeys.has(key)) return;
-        seenSiteKeys.add(key);
+        const normalizedSite = clean.toLowerCase().replace(/\s+/g, '_');
+        if (seenSiteNames.has(normalizedSite)) return;
+        seenSiteNames.add(normalizedSite);
+
+        const docId = asgDoc?.id || (isVirtual ? `virtual_${normalizedSite}` : 'asg');
+        const key = `${docId}_${normalizedSite}`;
 
         const composedShift = resolveShift(asgDoc, emp) || emp?.shift || '08:00 AM - 05:00 PM';
         const schedDetails = getShiftScheduleDetails(asgDoc, emp);

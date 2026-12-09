@@ -826,7 +826,7 @@ export function parseAttendanceTimestamp(ts) {
   return null;
 }
 
-export function checkLateCheckIn(asgOrShift, checkTime = new Date(), graceMinutes = 15) {
+export function checkLateCheckIn(asgOrShift, checkTime = new Date(), graceMinutes = 0) {
   let shiftStr = typeof asgOrShift === 'string' ? asgOrShift : (asgOrShift?.shift || asgOrShift?.shiftTime || asgOrShift?.scheduledShift || '');
   let startStr = typeof asgOrShift === 'object' ? (asgOrShift?.shiftStart || asgOrShift?.startTime || '') : '';
   if (!startStr && shiftStr) {
@@ -868,10 +868,11 @@ export function checkLateCheckIn(asgOrShift, checkTime = new Date(), graceMinute
   const now = checkTime instanceof Date ? checkTime : (parseAttendanceTimestamp(checkTime) || new Date(checkTime));
   const shiftStartDt = new Date(now.getFullYear(), now.getMonth(), now.getDate(), parsed.hours, parsed.minutes, parsed.seconds);
   const diffMs = now.getTime() - shiftStartDt.getTime();
-  const minutesLate = Math.round(diffMs / 60000);
+  const minutesLate = Math.floor(diffMs / 60000);
+  const threshold = Math.max(1, Number(graceMinutes) || 0);
 
   return {
-    isLate: minutesLate >= graceMinutes,
+    isLate: minutesLate >= threshold,
     minutesLate: Math.max(0, minutesLate),
     shiftStartStr: startStr,
     shiftStartDt,
@@ -925,7 +926,7 @@ export function isAttendanceRecordFlagged(r, employeeOrAssignmentShift = null) {
   if (rawTimeIn) {
     const timeInDate = parseAttendanceTimestamp(rawTimeIn);
     if (timeInDate) {
-      const lateCheck = checkLateCheckIn(effectiveShift, timeInDate, 15);
+      const lateCheck = checkLateCheckIn(effectiveShift, timeInDate, 0);
       if (lateCheck.isLate) return true;
     }
   }
@@ -977,7 +978,7 @@ export function calculateRecordPunctualityScore(r, employeeOrAssignmentShift = n
     const rawTimeIn = r.timeIn || r.checkIn || r.check_in;
     const timeInDate = parseAttendanceTimestamp(rawTimeIn);
     if (timeInDate && effectiveShift) {
-      const lateCheck = checkLateCheckIn(effectiveShift, timeInDate, 15);
+      const lateCheck = checkLateCheckIn(effectiveShift, timeInDate, 0);
       if (lateCheck.isLate) minsLate = lateCheck.minutesLate;
     }
   }

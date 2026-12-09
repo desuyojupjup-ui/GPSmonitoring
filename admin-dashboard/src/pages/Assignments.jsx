@@ -1778,8 +1778,8 @@ export default function Assignments() {
         updatedAt: nowTs,
       });
 
-      if (!editId && (finalForm.status === 'Active' || finalForm.status === 'active') && empToUpdate) {
-        // Complete older active assignments for this employee
+      if (!editId && empToUpdate) {
+        // Supersede older active/upcoming assignments for this employee on the same date (or active shifts) so sites never duplicate on mobile
         try {
           const collectionsToCheck = ['Assignments', 'assignments'];
           for (const colName of collectionsToCheck) {
@@ -1796,12 +1796,17 @@ export default function Assignments() {
                   const asgEmail = (dData.employeeEmail || dData.empEmail || dData.email || '').toLowerCase();
                   const asgName  = (dData.employeeName || dData.empName || dData.name || '').toLowerCase();
                   const asgId    = (dData.employeeId || dData.employeeUid || dData.empId || '').toString().toLowerCase();
+                  const oldDate  = extractDateString(dData.assignDate || dData.scheduleDate || dData.date);
 
                   const isMatch = (eMail && asgEmail && eMail === asgEmail) ||
                                   (eId && asgId && eId === asgId) ||
                                   (eName && asgName && (eName === asgName || eName.includes(asgName) || asgName.includes(eName)));
 
-                  if (isMatch) {
+                  const isSameDayOrActive =
+                    (finalForm.status === 'Active' || finalForm.status === 'active') ||
+                    (oldDate && targetDateStr && oldDate === targetDateStr);
+
+                  if (isMatch && isSameDayOrActive) {
                     await updateDoc(doc(db, colName, dDoc.id), { status: 'Cancelled', updatedAt: nowTs }).catch(() => {});
                   }
                 }
