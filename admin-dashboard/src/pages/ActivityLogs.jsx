@@ -21,6 +21,7 @@ const STATUS_STYLE = {
 
 const MODULE_OPTIONS = [
   'All',
+  'Offline Sync',
   'Settings',
   'Security',
   'Tracking',
@@ -119,19 +120,28 @@ export default function ActivityLogs() {
         if (!isNaN(parsed.getTime())) dateObj = parsed;
       }
 
+      const isOfflineSynced = Boolean(
+        item.syncedFromOffline ||
+        String(item.module || '').toLowerCase().includes('offline') ||
+        String(item.action || '').toLowerCase().includes('offline') ||
+        String(item.type || '').toLowerCase().includes('offline') ||
+        String(item.type || '').toLowerCase().includes('location interruption')
+      );
+
       return {
         id,
         action: item.action || item.reason || item.title || 'System Operation Executed',
-        user: item.user || item.employeeName || item.sender || 'System Admin',
-        module: item.module || (sourceCol === 'tracking_logs' ? 'Tracking' : 'System'),
+        user: item.user || item.employeeName || item.empName || item.sender || 'System Admin',
+        module: isOfflineSynced ? 'Offline Sync' : (item.module || (sourceCol === 'tracking_logs' ? 'Tracking' : 'System')),
         status: item.status || 'Success',
+        syncedFromOffline: isOfflineSynced,
         timestamp: dateObj.toISOString(),
         timeDisplay: (typeof item.time === 'string' && /^\d{1,2}:\d{2}(\s?[APap][Mm])?$/.test(item.time.trim())) ? item.time.trim() : dateObj.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         dateDisplay: dateObj.toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' }),
         fullDate: dateObj,
         details: item.details || item.detail || item.action || 'Logged operation executed successfully.',
         ip: item.ip || item.ipAddress || '—',
-        channel: item.channel || (sourceCol === 'tracking_logs' ? 'Mobile Telemetry' : 'Admin Console'),
+        channel: isOfflineSynced ? 'Offline Push Sync' : (item.channel || (sourceCol === 'tracking_logs' ? 'Mobile Telemetry' : 'Admin Console')),
         _collection: item._collection || sourceCol || 'ActivityLogs'
       };
     };

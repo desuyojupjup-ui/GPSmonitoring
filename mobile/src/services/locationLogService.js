@@ -16,7 +16,9 @@
 //  - Stamps `companyId` on all LocationLogs / location_logs / tracking_logs.
 // ──────────────────────────────────────────────────────────────────────────
 import * as Location from 'expo-location';
+import * as Network from 'expo-network';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { queueOfflineRecord } from './offlineSyncService';
 import {
   db,
   collection,
@@ -202,27 +204,80 @@ class LocationLogService {
         ? `${Number(lastLoc.latitude).toFixed(5)}, ${Number(lastLoc.longitude).toFixed(5)}`
         : 'No prior GPS fix recorded';
 
+    let isOfflineNow = false;
     try {
-      await syncEmployeeUserProfile({ ...resolvedEmployee, companyId }).catch(() => {});
-      await writeSecurityEvent({
+      const net = await Network.getNetworkStateAsync();
+      if (net && (net.isConnected === false || net.isInternetReachable === false)) {
+        isOfflineNow = true;
+      }
+    } catch (_) {}
+
+    const siteNameForLog = resolvedAssignment?.siteName || resolvedAssignment?.site || resolvedEmployee?.assignedSite || 'Assigned Worksite';
+
+    if (isOfflineNow) {
+      await queueOfflineRecord('ai_analysis', {
+        companyId,
+        employeeId: resolvedEmployee?.id || resolvedEmployee?.uid || null,
+        employeeName: resolvedEmployee?.name || 'Employee',
+        employeeEmail: resolvedEmployee?.email || '',
+        siteName: siteNameForLog,
         eventType: 'LOCATION_TRACKING_DISABLED',
-        employee: { ...resolvedEmployee, companyId },
-        assignment: { ...(resolvedAssignment || {}), companyId },
-        coords: {
-          latitude: lastLoc?.latitude ?? null,
-          longitude: lastLoc?.longitude ?? null,
-          accuracy: lastLoc?.accuracy ?? null,
-        },
+        anomalyType: 'Location Tracking Disabled',
+        severity: 'Medium',
+        status: 'Active',
+        description: `${reason}. Last known location: ${lastLocText}. (Recorded while offline)`,
         relatedAttendanceId: resolvedAttendanceId,
-        customDescription: `${reason}. Last known location: ${lastLocText}.`,
-        extra: {
-          reason,
-          lastKnownLocation: lastLocText,
-          eventStatus: 'Active',
-        },
+        recordedAt: new Date().toISOString(),
       });
-    } catch (err) {
-      console.warn('[locationLogService] Failed to log LOCATION_TRACKING_DISABLED:', err?.message);
+      await queueOfflineRecord('ActivityLogs', {
+        companyId,
+        employee_id: resolvedEmployee?.id || null,
+        employeeName: resolvedEmployee?.name || 'Employee',
+        employeeEmail: resolvedEmployee?.email || '',
+        siteName: siteNameForLog,
+        action: 'Location Services Turned Off (Interruption Detected)',
+        module: 'Offline Sync',
+        type: 'Location Interruption',
+        status: 'Warning',
+        details: `${reason}. Last known location: ${lastLocText}.`,
+        recordedAt: new Date().toISOString(),
+      });
+    } else {
+      try {
+        await syncEmployeeUserProfile({ ...resolvedEmployee, companyId }).catch(() => {});
+        await writeSecurityEvent({
+          eventType: 'LOCATION_TRACKING_DISABLED',
+          employee: { ...resolvedEmployee, companyId },
+          assignment: { ...(resolvedAssignment || {}), companyId },
+          coords: {
+            latitude: lastLoc?.latitude ?? null,
+            longitude: lastLoc?.longitude ?? null,
+            accuracy: lastLoc?.accuracy ?? null,
+          },
+          relatedAttendanceId: resolvedAttendanceId,
+          customDescription: `${reason}. Last known location: ${lastLocText}.`,
+          extra: {
+            reason,
+            lastKnownLocation: lastLocText,
+            eventStatus: 'Active',
+          },
+        });
+      } catch (err) {
+        console.warn('[locationLogService] Failed to log LOCATION_TRACKING_DISABLED:', err?.message);
+        await queueOfflineRecord('ai_analysis', {
+          companyId,
+          employeeId: resolvedEmployee?.id || resolvedEmployee?.uid || null,
+          employeeName: resolvedEmployee?.name || 'Employee',
+          employeeEmail: resolvedEmployee?.email || '',
+          siteName: siteNameForLog,
+          eventType: 'LOCATION_TRACKING_DISABLED',
+          anomalyType: 'Location Tracking Disabled',
+          severity: 'Medium',
+          status: 'Active',
+          description: `${reason}. Last known location: ${lastLocText}.`,
+          recordedAt: new Date().toISOString(),
+        });
+      }
     }
 
     if (resolvedEmployee?.id && !String(resolvedEmployee.id).startsWith('emp_current')) {
@@ -651,6 +706,27 @@ class LocationLogService {
       createdAt: serverTimestamp(),
     };
 
+    let isOfflineForSave = false;
+    try {
+      const net = await Network.getNetworkStateAsync();
+      if (net && (net.isConnected === false || net.isInternetReachable === false)) {
+        isOfflineForSave = true;
+      }
+    } catch (_) {}
+
+    if (isOfflineForSave) {
+      await queueOfflineRecord('tracking_logs', {
+        ...logData,
+        empId,
+        empName,
+        module: 'Offline Sync',
+        action: `${actionText} (Offline)`,
+        timestamp: Date.now(),
+        createdAt: Date.now(),
+      });
+      return logData;
+    }
+
     try {
       await addDoc(collection(db, 'LocationLogs'), logData).catch(() => {});
       await addDoc(collection(db, 'location_logs'), logData).catch(() => {});
@@ -658,7 +734,17 @@ class LocationLogService {
         ...logData,
         empId,
         empName,
-      }).catch(() => {});
+      }).catch(async () => {
+        await queueOfflineRecord('tracking_logs', {
+          ...logData,
+          empId,
+          empName,
+          module: 'Offline Sync',
+          action: `${actionText} (Offline)`,
+          timestamp: Date.now(),
+          createdAt: Date.now(),
+        });
+      });
 
       if (empId && !String(empId).startsWith('emp_current')) {
         await updateDoc(doc(db, 'employees', empId), {

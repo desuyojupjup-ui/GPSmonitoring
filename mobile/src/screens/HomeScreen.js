@@ -44,7 +44,7 @@ import { promptEnableDeviceLocation } from '../components/LocationRequiredModal'
 import { runPreAttendanceChecks } from '../services/securityService';
 import { writeSecurityEvent } from '../services/securityLogger';
 import { getDeviceId } from '../services/deviceInfo';
-import { getPendingSyncCount, syncOfflineRecords, clearOfflineQueue } from '../services/offlineSyncService';
+import { getPendingSyncCount, syncOfflineRecords, clearOfflineQueue, subscribePendingSyncCount } from '../services/offlineSyncService';
 import { isAssignmentDatePassed, isAssignmentActiveToday, resolveShift, getShiftScheduleDetails, getShiftEndInfo, isAssignmentForEmployee, deduplicateAssignments, isMobileFieldEmployee, isMobileFieldWithoutSite, checkEarlyCheckout, checkLateCheckout, checkLateCheckIn, isScheduledShiftEnded, isAttendanceRecordFlagged, calculateMonthlyAttendanceMetrics, hasActiveShiftSchedule, hasActiveSiteAssignment } from '../utils/assignmentUtils';
 import {
   startSession as schedulerStart,
@@ -219,14 +219,29 @@ export default function HomeScreen({ navigation, route, user: propUser }) {
   }, []);
 
   useEffect(() => {
-    getPendingSyncCount().then(setPendingSyncCount);
-    const interval = setInterval(async () => {
-      const res = await syncOfflineRecords();
-      if (res.synced > 0) {
-        getPendingSyncCount().then(setPendingSyncCount);
+    const unsubCount = subscribePendingSyncCount((cnt) => {
+      setPendingSyncCount(cnt);
+    });
+    const runAutoSync = async () => {
+      const pending = await getPendingSyncCount();
+      setPendingSyncCount(pending);
+      if (pending <= 0) return;
+      setIsSyncing(true);
+      try {
+        const res = await syncOfflineRecords();
+        setPendingSyncCount(res?.remaining ?? (await getPendingSyncCount()));
+      } catch (_) {
+        setPendingSyncCount(await getPendingSyncCount());
+      } finally {
+        setIsSyncing(false);
       }
-    }, 15000);
-    return () => clearInterval(interval);
+    };
+    runAutoSync();
+    const interval = setInterval(runAutoSync, 10000);
+    return () => {
+      unsubCount();
+      clearInterval(interval);
+    };
   }, []);
 
   // ── Subscribe to Location Monitoring Status (Req 10 & 11) and Travel Monitor (Req 14) ──
