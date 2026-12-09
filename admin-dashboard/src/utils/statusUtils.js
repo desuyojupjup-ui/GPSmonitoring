@@ -940,7 +940,14 @@ export function resolveEmployeeStatus(emp, sitesOrNow, assignments = [], attenda
     const ts = parsePresenceTimestampMs(a.timeIn || a.checkIn || a.timestamp || a.createdAt);
     return ts > 0 && (new Date(ts).toDateString() === refTodayStr || new Date(ts).toDateString() === refServerTodayStr);
   });
-  if ((hasClockedInToday || hasOpenAttendanceToday) && emp.isOnline !== false) {
+  // If employee explicitly logged out OR has no active mobile heartbeat (stale/closed/logged-out session),
+  // strictly mark Offline so their pin disappears from Live Tracking immediately.
+  const currentlyOnline = isEmployeeOnline(emp, explicitNow);
+  if (emp.isOnline === false || rawStatus.toLowerCase() === 'offline' || !currentlyOnline) {
+    return 'Offline';
+  }
+
+  if (hasClockedInToday || hasOpenAttendanceToday) {
     if (isEmployeeOnSite(emp, sites, assignments, attendance, explicitNow)) {
       return 'On Site';
     }

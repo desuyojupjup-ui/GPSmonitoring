@@ -222,7 +222,10 @@ class PresenceService {
       updatedAt: isoString,
     };
 
-    if (isOnline && !gpsEnabledNow) {
+    if (!isOnline) {
+      payload.locationTrackingStatus = 'Off (Logged Out)';
+      payload.locationTrackingReason = 'Employee logged out of mobile app';
+    } else if (isOnline && !gpsEnabledNow) {
       payload.locationTrackingStatus = 'Location Tracking Disabled';
       payload.locationTrackingReason = 'Device Location Services (GPS) turned off';
     } else if (isOnline && gpsEnabledNow && isActivelyMonitored) {
@@ -338,7 +341,17 @@ class PresenceService {
 
     if (user) this.currentUser = user;
 
-    this.sendHeartbeat(false, 'Offline').catch(() => {});
+    try {
+      await locationLogService.stopPeriodicLogging({ silent: true, reason: 'logged_out' }).catch(() => {});
+    } catch (_) {}
+
+    // AWAIT offline heartbeat while Firebase Auth is STILL signed in (with 4s safety timeout)
+    try {
+      await Promise.race([
+        this.sendHeartbeat(false, 'Offline'),
+        new Promise((resolve) => setTimeout(resolve, 4000)),
+      ]);
+    } catch (_) {}
 
     this.currentUser = null;
     this.currentEmployeeId = null;

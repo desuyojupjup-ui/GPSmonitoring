@@ -330,13 +330,15 @@ export default function App() {
   };
 
   const handleLogout = async () => {
-    setUser(null);
+    // 1. Mark employee Offline in Firestore BEFORE signing out of Firebase Auth
     try {
-      presenceService.stopPresence(user).catch(() => {});
+      await presenceService.stopPresence(user);
     } catch (e) {
       console.warn('Sign out warning:', e);
     }
+    // 2. Sign out of Firebase Auth & clear session
     await performGlobalLogout();
+    setUser(null);
   };
 
   if (loading) {

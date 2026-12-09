@@ -479,19 +479,22 @@ export default function ProfileScreen({ navigation, route, user: propUser, onLog
           text: 'Logout', 
           style: 'destructive', 
           onPress: async () => {
-            const logoutCallback = onLogout || route?.params?.onLogout;
-            if (typeof logoutCallback === 'function') {
-              try { logoutCallback(); } catch (_) {}
+            // 1. Mark employee Offline in Firestore FIRST while Firebase Auth is still active
+            try {
+              await presenceService.stopPresence(employee || propUser || { email: currentEmail });
+            } catch (e) {
+              console.warn('Presence stop error:', e);
             }
+            // 2. Sign out of Firebase Auth & clear session
             try {
               await performGlobalLogout();
             } catch (e) {
               console.warn('Global logout error:', e);
             }
-            try {
-              presenceService.stopPresence(employee || propUser || { email: currentEmail }).catch(() => {});
-            } catch (e) {
-              console.warn('Presence stop error:', e);
+            // 3. Return to Login screen
+            const logoutCallback = onLogout || route?.params?.onLogout;
+            if (typeof logoutCallback === 'function') {
+              try { logoutCallback(); } catch (_) {}
             }
           } 
         }
