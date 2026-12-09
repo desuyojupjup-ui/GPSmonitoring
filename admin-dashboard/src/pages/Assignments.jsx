@@ -1626,6 +1626,16 @@ export default function Assignments() {
       .map(nameOrId => sites.find(s => (s.name || s.id) === nameOrId))
       .filter(Boolean);
 
+    // Always inherit geofence radius from the Site configured in Sites page
+    if (matchedSites[0]?.radius != null) {
+      const siteRad = typeof matchedSites[0].radius === 'string'
+        ? parseInt(matchedSites[0].radius.replace('m', ''), 10)
+        : Number(matchedSites[0].radius);
+      if (Number.isFinite(siteRad) && siteRad > 0) {
+        geofenceRadius = siteRad;
+      }
+    }
+
     const estimatedTravelTimeMinutes = Math.max(1, Number(form.estimatedTravelTimeMinutes) || 30);
     const configuredRouteLegs = isFixedAssignment
       ? []
@@ -3032,26 +3042,9 @@ export default function Assignments() {
                 </div>
               </div>
 
-              {/* Geofence Radius, Location Sync Interval & Per-Route Travel Time Settings */}
+              {/* Location Sync Interval & Per-Route Travel Time Settings (Geofence Radius inherited from Sites) */}
               <div className="responsive-form-grid-2" style={{ background: '#F8FAFC', borderRadius: 12, padding: 14, border: '1px solid #E2E8F0' }}>
-                <div>
-                  <label style={{ fontSize: 11, fontWeight: 700, color: '#475569', display: 'block', marginBottom: 5 }}>
-                    Geofence Radius (meters)
-                  </label>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    value={form.geofenceRadius ?? 100}
-                    onKeyDown={blockLettersKeyDown}
-                    onChange={e => {
-                      const clean = sanitizeIntegerInput(e.target.value);
-                      setForm(p => ({ ...p, geofenceRadius: clean === '' ? '' : Number(clean) }));
-                    }}
-                    onBlur={() => setForm(p => ({ ...p, geofenceRadius: Math.max(20, Number(p.geofenceRadius) || 20) }))}
-                    style={{ width: '100%', padding: '8px 12px', borderRadius: 10, border: '1.5px solid #E2E8F0', fontSize: 13, outline: 'none', background: '#FFFFFF', boxSizing: 'border-box', fontWeight: 600 }}
-                  />
-                </div>
-                <div>
+                <div style={{ gridColumn: '1 / -1' }}>
                   <label style={{ fontSize: 11, fontWeight: 700, color: '#475569', display: 'block', marginBottom: 5 }}>
                     Location Sync Interval (sec)
                   </label>
