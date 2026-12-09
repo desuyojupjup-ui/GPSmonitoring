@@ -136,6 +136,10 @@ export function getDistanceToSite(lat, lng, centerLat, centerLng) {
   return R * c;
 }
 
+export function isLiveTrackableStatus(status) {
+  return ['On Site', 'On Duty', 'Online', 'In Transit', 'Active'].includes(status);
+}
+
 /**
  * Helper: determine if an employee has completed check out.
  * Checked out personnel should NEVER be placed on duty or on site.
@@ -159,32 +163,36 @@ export function hasEmployeeCheckedOut(emp, attendance = []) {
     return true;
   }
 
+  const now = new Date();
+  const todayDate = now.toDateString();
+  const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+
   // 2. Check lastCheckOut vs lastCheckIn timestamp on employee
+  const inTs = emp.lastCheckIn
+    ? (typeof emp.lastCheckIn === 'number'
+        ? emp.lastCheckIn
+        : (emp.lastCheckIn?.toDate ? emp.lastCheckIn.toDate().getTime() : new Date(emp.lastCheckIn).getTime()))
+    : 0;
   if (emp.lastCheckOut) {
     const outTs = typeof emp.lastCheckOut === 'number'
       ? emp.lastCheckOut
       : (emp.lastCheckOut?.toDate ? emp.lastCheckOut.toDate().getTime() : new Date(emp.lastCheckOut).getTime());
-    const inTs = emp.lastCheckIn
-      ? (typeof emp.lastCheckIn === 'number'
-          ? emp.lastCheckIn
-          : (emp.lastCheckIn?.toDate ? emp.lastCheckIn.toDate().getTime() : new Date(emp.lastCheckIn).getTime()))
-      : 0;
     if (outTs && !isNaN(outTs) && outTs >= inTs) {
       const outDate = new Date(outTs).toDateString();
-      const todayDate = new Date().toDateString();
       if (outDate === todayDate) {
         return true;
       }
     }
   }
 
-  // 3. Check attendance collection records if available
+  // 3. Check TODAY's attendance collection records only (never let yesterday's completed shift hide today's session)
   if (Array.isArray(attendance) && attendance.length > 0) {
     const empIds = [
       emp.id,
       emp.uid,
       emp.employeeId,
       emp.empId,
+      emp.idNum,
     ].filter(Boolean).map(x => String(x).trim().toLowerCase());
 
     const empEmails = [
@@ -195,7 +203,27 @@ export function hasEmployeeCheckedOut(emp, attendance = []) {
 
     const empName = (emp.name || emp.displayName || '').trim().toLowerCase();
 
+    const getRecTs = (item) => {
+      const raw = item.timeOut || item.timeIn || item.timestamp || item.createdAt;
+      if (!raw) return 0;
+      if (typeof raw === 'number') return raw;
+      if (raw?.toDate) return raw.toDate().getTime();
+      if (typeof raw?.seconds === 'number') return raw.seconds * 1000;
+      return new Date(raw).getTime() || 0;
+    };
+
+    const isRecordToday = (a) => {
+      const ts = getRecTs(a);
+      if (ts > 0 && new Date(ts).toDateString() === todayDate) return true;
+      if (typeof a.date === 'string') {
+        const dTrim = a.date.trim();
+        if (dTrim.startsWith(todayIso) || dTrim === todayDate) return true;
+      }
+      return false;
+    };
+
     const matchingAtt = attendance.filter(a => {
+      if (!isRecordToday(a)) return false;
       const aId = (a.employeeId || a.empId || a.userId || a.employee_id || '').toString().trim().toLowerCase();
       const aEmail = (a.employeeEmail || a.email || a.empEmail || a.userEmail || '').toString().trim().toLowerCase();
       const aName = (a.employeeName || a.empName || a.name || a.employee_name || '').toString().trim().toLowerCase();
@@ -207,20 +235,16 @@ export function hasEmployeeCheckedOut(emp, attendance = []) {
     });
 
     if (matchingAtt.length > 0) {
-      const sorted = matchingAtt.slice().sort((x, y) => {
-        const getTs = item => {
-          const raw = item.timeOut || item.timeIn || item.timestamp || item.createdAt;
-          if (!raw) return 0;
-          if (typeof raw === 'number') return raw;
-          if (raw?.toDate) return raw.toDate().getTime();
-          return new Date(raw).getTime() || 0;
-        };
-        return getTs(y) - getTs(x);
-      });
-
+      const sorted = matchingAtt.slice().sort((x, y) => getRecTs(y) - getRecTs(x));
       const latest = sorted[0];
+      const latestTs = getRecTs(latest);
+      // If employee clocked in again AFTER that record, do not treat them as checked out
+      if (inTs && latestTs && inTs > latestTs + 60000) {
+        return false;
+      }
       const hasTimeOut = Boolean(latest.timeOut || latest.checkOut || latest.check_out || latest.out);
-      const isCompletedStatus = (latest.status || '').toString().trim().toLowerCase() === 'completed';
+      const latestStatus = (latest.status || '').toString().trim().toLowerCase();
+      const isCompletedStatus = latestStatus === 'completed' || latestStatus === 'checked out' || latestStatus === 'late checkout';
 
       if (hasTimeOut || isCompletedStatus) {
         return true;
@@ -303,8 +327,10 @@ export function isEmployeeActiveOnShift(emp, attendance = []) {
           }
         }
         if (a.date) {
-          const dStr = typeof a.date === 'string' ? a.date : new Date(a.date).toDateString();
-          if (dStr === todayStr || dStr.includes(new Date().getFullYear().toString())) {
+          const nowDt = new Date();
+          const todayIso = `${nowDt.getFullYear()}-${String(nowDt.getMonth() + 1).padStart(2, '0')}-${String(nowDt.getDate()).padStart(2, '0')}`;
+          const dStr = typeof a.date === 'string' ? a.date.trim() : new Date(a.date).toDateString();
+          if (dStr === todayStr || dStr.startsWith(todayIso)) {
             return true;
           }
         }
@@ -643,21 +669,28 @@ export function resolveEmployeeStatus(emp, sitesOrNow, assignments = [], attenda
     }
   }
 
-  // 1. CRITICAL: If employee has completed check out, they are NEVER On Duty or On Site!
-  // For Fixed Site Employee: If she has done check in and check out, do not put Completed status, make only Online (or Offline if disconnected)
+  // 1. CRITICAL: Once employee checks out or completes their shift/assignment, mark Completed
+  // (Live Tracking removes Completed and Offline employees immediately)
   const isCheckedOut = hasEmployeeCheckedOut(emp, attendance);
   const rawStatus = (emp.status || '').trim();
   const isCompleted = isCheckedOut || rawStatus === 'Completed' || rawStatus === 'Checked Out';
 
   if (isCompleted) {
-    const workType = resolveEmployeeWorkType(emp, assignments);
-    if (workType === 'Fixed Site Employee') {
-      return isEmployeeOnline(emp, now) ? 'Online' : 'Offline';
-    }
     return 'Completed';
   }
 
-  // 2. Strict Requirement: If no active site assignment or no shift scheduled, do NOT status On Duty or On Site
+  // 2. If employee is actively clocked in today and has NOT clicked Check-Out yet,
+  //    keep them Active (Green) even if their scheduled shift end time just passed!
+  const activeOnShift = isEmployeeActiveOnShift(emp, attendance);
+  if (activeOnShift && emp.isOnline !== false) {
+    if (isEmployeeOnSite(emp, sites, assignments, attendance, now)) {
+      return 'On Site';
+    }
+    if (rawStatus === 'In Transit') return 'In Transit';
+    return 'On Duty';
+  }
+
+  // 3. Strict Requirement: If no active site assignment or no shift scheduled, do NOT status On Duty or On Site
   const hasSiteAsg = hasActiveSiteAssignment(emp, assignments, sites);
   const hasSchedule = hasActiveShiftSchedule(emp, assignments);
 
@@ -668,17 +701,12 @@ export function resolveEmployeeStatus(emp, sitesOrNow, assignments = [], attenda
     return 'Offline';
   }
 
-  // 3. Check if verified On Site within geofence radius border
+  // 4. Check if verified On Site within geofence radius border
   if (isEmployeeOnSite(emp, sites, assignments, attendance, now)) {
     return 'On Site';
   }
 
   if (rawStatus === 'In Transit') return 'In Transit';
-
-  // 4. Check if active on shift today (clocked in without checkout)
-  if (isEmployeeActiveOnShift(emp, attendance)) {
-    return 'On Duty';
-  }
 
   // 5. Actively online with app session
   if (isEmployeeOnline(emp, now)) {

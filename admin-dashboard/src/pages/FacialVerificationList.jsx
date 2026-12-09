@@ -50,15 +50,48 @@ const CustomAreaTooltip = ({ active, payload }) => {
   return null;
 };
 
-function resolveVerificationStatus(item) {
+export function hasRegisteredFace(emp) {
+  if (!emp) return false;
+  return Boolean(
+    emp.faceRegistered === true &&
+    (emp.faceReferencePhoto || (emp.faceReferenceSignature?.version === 2 && Array.isArray(emp.faceReferenceSignature?.descriptor)))
+  );
+}
+
+export function resolveVerificationStatus(item, employeesList = []) {
   const rawStatus = (item.verificationStatus || item.status || item.result || '').toString().trim();
   const lower = rawStatus.toLowerCase();
   if (lower === 'pending' && item.expiresAt && Date.now() > Number(item.expiresAt)) {
     return 'Expired';
   }
   if (lower === 'registered' || lower === 'enrolled') return 'Registered';
-  if (lower === 'successful' || lower === 'verified') return 'Verified';
+  if (lower === 'successful' || lower === 'verified') {
+    // Never mark an employee as Verified if they have NOT completed face registration
+    if (item.faceRegistered === false) return 'Not Registered';
+    if (Array.isArray(employeesList) && employeesList.length > 0) {
+      const rDocId = String(item.employeeDocId || item.empDocId || '').trim();
+      const rEmail = String(item.employeeEmail || item.email || '').trim().toLowerCase();
+      const rEmpId = String(item.employeeId || item.employee_id || item.empId || '').trim().toLowerCase();
+      const rName = String(item.employeeName || item.employee_name || item.name || '').trim().toLowerCase();
+      const matchedEmp = employeesList.find((e) => {
+        if (!e) return false;
+        if (rDocId && e.id === rDocId) return true;
+        const eEmail = String(e.email || '').trim().toLowerCase();
+        const eId = String(e.idNum || e.id || '').trim().toLowerCase();
+        const eName = String(e.name || '').trim().toLowerCase();
+        if (rEmail && eEmail && rEmail === eEmail) return true;
+        if (rEmpId && eId && rEmpId === eId) return true;
+        if (rName && eName && rName === eName) return true;
+        return false;
+      });
+      if (matchedEmp && !hasRegisteredFace(matchedEmp)) {
+        return 'Not Registered';
+      }
+    }
+    return 'Verified';
+  }
   if (lower === 'failed' || lower === 'rejected') return 'Failed';
+  if (lower === 'not registered' || lower === 'unregistered') return 'Not Registered';
   if (lower === 'expired' || lower === 'missed') return 'Expired';
   if (lower === 'pending' || lower === 'pending_review') return 'Pending';
   return rawStatus || 'Pending';
@@ -79,14 +112,14 @@ function parseTimestamp(rawTs) {
   return new Date();
 }
 
-function normalizeVerification(item) {
+function normalizeVerification(item, employeesList = []) {
   const empName = item.employeeName || item.employee_name || item.name || item.empName || 'Staff Member';
   const empId = item.employeeId || item.employee_id || item.empId || 'N/A';
-  const status = resolveVerificationStatus(item);
+  const status = resolveVerificationStatus(item, employeesList);
   const rawScore = item.confidenceScore ?? item.score;
   const score = rawScore != null && !isNaN(Number(rawScore))
     ? Number(rawScore)
-    : (status === 'Registered' ? 100 : status === 'Verified' ? 90 : 0);
+    : (status === 'Registered' ? 100 : 0);
   const loc = item.location || item.siteName || item.site_name || item.site || '—';
   const trigger = item.triggerType || item.type || item.action || (status === 'Registered' ? 'face_registration' : 'Admin Verification Request');
 
@@ -174,7 +207,7 @@ export default function FacialVerificationList() {
   const combinedVerifications = useMemo(() => {
     const fvItems = rawFvRecords
       .filter(matchesCompany)
-      .map(raw => normalizeVerification(raw));
+      .map(raw => normalizeVerification(raw, employees));
 
     // Include registered employee face enrollments that don't yet have a dedicated face_registration doc
     const hasRegDocFor = (emp) => {
@@ -194,7 +227,7 @@ export default function FacialVerificationList() {
     };
 
     const profileRegItems = employees
-      .filter((emp) => Boolean(emp.faceRegistered && emp.faceReferencePhoto) && !hasRegDocFor(emp))
+      .filter((emp) => hasRegisteredFace(emp) && !hasRegDocFor(emp))
       .map((emp) => normalizeVerification({
         id: `emp_reg_${emp.id}`,
         isProfileRegistration: true,
@@ -216,7 +249,7 @@ export default function FacialVerificationList() {
         faceReferencePhoto: emp.faceReferencePhoto,
         requestedBy: 'Mobile App Self-Enrollment',
         timestamp: emp.faceRegisteredAt || emp.faceUpdatedAt || emp.updatedAt,
-      }));
+      }, employees));
 
     return [...fvItems, ...profileRegItems].sort((a, b) => b.timestamp.getTime() - a.timestamp.getTime());
   }, [rawFvRecords, employees, matchesCompany]);
@@ -250,11 +283,18 @@ export default function FacialVerificationList() {
     setSelectedIds(prev => prev.includes(id) ? prev.filter(i => i !== id) : [...prev, id]);
   };
 
-  // Requirement 7 & 8: Admin clicks "Request Facial Verification" -> creates real-time Firestore request
+  // Requirement 4, 7 & 8: Admin clicks "Request Facial Verification" -> ONLY allowed for face-registered employees
   const handleSendVerificationRequest = async () => {
     const emp = employees.find(e => e.id === reqEmployeeId);
     if (!emp) {
       return showToast('warning', 'Select Employee', 'Please choose an employee to send a facial verification request.');
+    }
+    if (!hasRegisteredFace(emp)) {
+      return showToast(
+        'warning',
+        'Face Registration Required',
+        `${emp.name || 'This employee'} has not registered their face yet. Facial verification cannot be requested until they complete Face ID Registration on the mobile app.`
+      );
     }
 
     setSendingRequest(true);
@@ -398,6 +438,7 @@ export default function FacialVerificationList() {
               faceReferencePhoto: null,
               faceReferenceSignature: null,
               faceRegisteredAt: null,
+              faceClearedAt: Date.now(),
             });
           }
           return deleteDoc(doc(db, 'facial_verifications', id));
@@ -426,6 +467,7 @@ export default function FacialVerificationList() {
             faceReferencePhoto: null,
             faceReferenceSignature: null,
             faceRegisteredAt: null,
+            faceClearedAt: Date.now(),
           });
           showToast('success', 'Face Registration Cleared', `${item.employeeName} can now register a new face reference.`);
         } else {
@@ -451,7 +493,7 @@ export default function FacialVerificationList() {
   const avgConfidence = scoredRecords.length > 0
     ? Math.round(scoredRecords.reduce((acc, v) => acc + v.confidenceScore, 0) / scoredRecords.length)
     : 0;
-  const registeredFaceCount = employees.filter(e => Boolean(e.faceRegistered && e.faceReferencePhoto)).length;
+  const registeredFaceCount = employees.filter(e => hasRegisteredFace(e)).length;
 
   const matchPieData = [
     { name: 'Verified', value: verifiedCount, color: '#10B981', pct: totalCount ? Math.round((verifiedCount / totalCount) * 100) : 0 },
@@ -874,23 +916,26 @@ export default function FacialVerificationList() {
                   style={{ width: '100%', padding: '10px 12px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 13, fontWeight: 600, background: '#FFFFFF' }}
                 >
                   <option value="">— Choose an employee —</option>
-                  {employees.map(emp => (
-                    <option key={emp.id} value={emp.id}>
-                      {emp.name} ({emp.idNum || emp.email}) — {emp.faceRegistered && emp.faceReferencePhoto ? 'Face Registered ✓' : 'Face Not Registered'}
-                    </option>
-                  ))}
+                  {employees.map(emp => {
+                    const isReg = hasRegisteredFace(emp);
+                    return (
+                      <option key={emp.id} value={emp.id} disabled={!isReg}>
+                        {emp.name} ({emp.idNum || emp.email}) — {isReg ? 'Face Registered ✓' : 'Face Not Registered (Unavailable)'}
+                      </option>
+                    );
+                  })}
                 </select>
               </div>
 
               {selectedRequestEmp && (
                 <div style={{
                   padding: '10px 12px', borderRadius: 10, fontSize: 12,
-                  background: selectedRequestEmp.faceRegistered && selectedRequestEmp.faceReferencePhoto ? '#ECFDF5' : '#FFFBEB',
-                  border: `1px solid ${selectedRequestEmp.faceRegistered && selectedRequestEmp.faceReferencePhoto ? '#A7F3D0' : '#FDE68A'}`,
-                  color: selectedRequestEmp.faceRegistered && selectedRequestEmp.faceReferencePhoto ? '#065F46' : '#92400E',
+                  background: hasRegisteredFace(selectedRequestEmp) ? '#ECFDF5' : '#FEF2F2',
+                  border: `1px solid ${hasRegisteredFace(selectedRequestEmp) ? '#A7F3D0' : '#FECACA'}`,
+                  color: hasRegisteredFace(selectedRequestEmp) ? '#065F46' : '#991B1B',
                   display: 'flex', alignItems: 'center', gap: 8
                 }}>
-                  {selectedRequestEmp.faceRegistered && selectedRequestEmp.faceReferencePhoto ? (
+                  {hasRegisteredFace(selectedRequestEmp) ? (
                     <>
                       <CheckCircle2 size={16} />
                       <span><strong>Face Reference Ready:</strong> Captured selfie will be compared against {selectedRequestEmp.name}&apos;s registered face.</span>
@@ -898,7 +943,7 @@ export default function FacialVerificationList() {
                   ) : (
                     <>
                       <AlertCircle size={16} />
-                      <span><strong>No Registered Face Yet:</strong> Mobile app will require {selectedRequestEmp.name} to complete Face Registration before verification can pass.</span>
+                      <span><strong>Cannot Request Verification:</strong> {selectedRequestEmp.name} has not registered their face yet. They must complete Face ID Registration on the mobile app first.</span>
                     </>
                   )}
                 </div>
@@ -935,8 +980,8 @@ export default function FacialVerificationList() {
               </button>
               <button
                 onClick={handleSendVerificationRequest}
-                disabled={sendingRequest || !reqEmployeeId}
-                style={{ flex: 1, padding: '10px', borderRadius: 8, border: 'none', background: '#1E5ADB', color: '#FFFFFF', fontWeight: 700, fontSize: 13, cursor: sendingRequest || !reqEmployeeId ? 'not-allowed' : 'pointer', opacity: sendingRequest || !reqEmployeeId ? 0.65 : 1 }}
+                disabled={sendingRequest || !reqEmployeeId || !hasRegisteredFace(selectedRequestEmp)}
+                style={{ flex: 1, padding: '10px', borderRadius: 8, border: 'none', background: '#1E5ADB', color: '#FFFFFF', fontWeight: 700, fontSize: 13, cursor: (sendingRequest || !reqEmployeeId || !hasRegisteredFace(selectedRequestEmp)) ? 'not-allowed' : 'pointer', opacity: (sendingRequest || !reqEmployeeId || !hasRegisteredFace(selectedRequestEmp)) ? 0.55 : 1 }}
               >
                 {sendingRequest ? 'Sending Request...' : 'Request Verification'}
               </button>

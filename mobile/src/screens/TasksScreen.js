@@ -283,7 +283,6 @@ export default function TasksScreen({ navigation, route, user: propUser }) {
         const composedShift = resolveShift(asgDoc, emp) || emp?.shift || '08:00 AM - 05:00 PM';
         const schedDetails = getShiftScheduleDetails(asgDoc, emp);
         const asgDate = asgDoc?.assignDate || asgDoc?.assignedAt || new Date().toISOString().split('T')[0];
-        const priority = asgDoc?.priority || 'Medium';
         const status = asgDoc?.status || 'Active';
 
         exploded.push({
@@ -301,7 +300,6 @@ export default function TasksScreen({ navigation, route, user: propUser }) {
           workDays: schedDetails.workDays,
           scheduledWorkingDays: schedDetails.scheduledWorkingDays,
           status: status,
-          priority: priority,
           assignDate: asgDate,
           employeeName: asgDoc?.employeeName || emp?.name || currentUserName || 'Employee',
           employeeEmail: asgDoc?.employeeEmail || emp?.email || emailToUse || '',
@@ -373,9 +371,8 @@ export default function TasksScreen({ navigation, route, user: propUser }) {
         scheduledWorkingDays: d.scheduledWorkingDays,
         geofenceRadius: d.geofenceRadius,
         estimatedTravelTimeMinutes: d.estimatedTravelTimeMinutes,
-        travelGracePeriodMinutes: d.travelGracePeriodMinutes,
-        priority: d.priority,
         status: d.status,
+        completedSites: d.completedSites || null,
         updatedAt: d.updatedAt || d.assignmentVersion || null,
       })));
       if (asgKey !== lastAsgKeyRef.current) {
@@ -469,6 +466,38 @@ export default function TasksScreen({ navigation, route, user: propUser }) {
             const visitState = visitInfo?.status || 'Pending';
             const isSiteBusy = siteActionLoading === siteKey;
 
+            // Requirement 7B: Auto-update upper-right status badge once site visit or shift is completed
+            const normLower = sName.trim().toLowerCase();
+            const empCompletedList = Array.isArray(employee?.completedSites) ? employee.completedSites : [];
+            const asgCompletedList = Array.isArray(item?.completedSites) ? item.completedSites : [];
+            const inCompletedList = [...empCompletedList, ...asgCompletedList].some(
+              (cs) => String(cs || '').trim().toLowerCase() === normLower
+            );
+            const todayStr = new Date().toDateString();
+            const lastOutMs = employee?.lastCheckOut
+              ? (typeof employee.lastCheckOut === 'number'
+                  ? employee.lastCheckOut
+                  : (employee.lastCheckOut?.toDate ? employee.lastCheckOut.toDate().getTime() : new Date(employee.lastCheckOut).getTime()))
+              : 0;
+            const lastInMs = employee?.lastCheckIn
+              ? (typeof employee.lastCheckIn === 'number'
+                  ? employee.lastCheckIn
+                  : (employee.lastCheckIn?.toDate ? employee.lastCheckIn.toDate().getTime() : new Date(employee.lastCheckIn).getTime()))
+              : 0;
+            const checkedOutToday = Boolean(lastOutMs && !isNaN(lastOutMs) && new Date(lastOutMs).toDateString() === todayStr && lastOutMs >= lastInMs);
+            const isSiteVisitCompleted =
+              visitState === 'Completed' ||
+              inCompletedList ||
+              String(item.status || '').toLowerCase() === 'completed' ||
+              String(employee?.status || '').toLowerCase() === 'completed' ||
+              (isFixed && checkedOutToday);
+
+            const effectiveBadgeStatus = isSiteVisitCompleted
+              ? 'Completed'
+              : (visitState === 'Arrived' || travelStatus?.active || ['On Duty', 'On Site', 'In Transit'].includes(employee?.status))
+                ? 'Active'
+                : (item.status || 'Upcoming');
+
             return (
               <View key={item.id || `asg_${index}`} style={styles.assignmentCard}>
                 <View style={styles.cardHeader}>
@@ -483,7 +512,7 @@ export default function TasksScreen({ navigation, route, user: propUser }) {
                     </View>
                     <Text style={styles.siteSub} numberOfLines={2}>{addressText}</Text>
                   </View>
-                  {getStatusBadge(item.status)}
+                  {getStatusBadge(effectiveBadgeStatus)}
                 </View>
 
                 <View style={styles.divider} />
@@ -573,16 +602,18 @@ export default function TasksScreen({ navigation, route, user: propUser }) {
                         <Ionicons name="calendar-outline" size={16} color="#4F46E5" />
                         <Text style={styles.infoText}>Date: <Text style={styles.boldText}>{item.assignDate || item.assignedAt || 'Daily Scheduled'}</Text></Text>
                       </View>
-
-                      {item.priority && (
-                        <View style={styles.infoRow}>
-                          <Ionicons name="alert-circle-outline" size={16} color={item.priority === 'High' ? '#EF4444' : '#F59E0B'} />
-                          <Text style={styles.infoText}>Priority: <Text style={[styles.boldText, { color: item.priority === 'High' ? '#EF4444' : '#F59E0B' }]}>{item.priority}</Text></Text>
-                        </View>
-                      )}
                     </>
                   )}
                 </View>
+
+                {isSiteVisitCompleted && !travelStatus?.active && (
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: '#ECFDF5', borderWidth: 1, borderColor: '#A7F3D0', borderRadius: 12, paddingVertical: 10, paddingHorizontal: 12, marginBottom: 10 }}>
+                    <Ionicons name="checkmark-circle" size={18} color="#059669" />
+                    <Text style={{ fontSize: 12.5, fontWeight: '700', color: '#065F46', flex: 1 }}>
+                      Site Visit Verified &amp; Completed
+                    </Text>
+                  </View>
+                )}
 
                 {travelStatus?.active && (
                   <View style={{ marginBottom: 10 }}>

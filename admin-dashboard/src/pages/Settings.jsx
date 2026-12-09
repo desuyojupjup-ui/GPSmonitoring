@@ -8,6 +8,15 @@ import {
 import { showToast } from '../utils/toast';
 import { db, doc, onSnapshot, updateCurrentAdminProfile, verifyAndUpdateAdminPassword, safeLocalStorageSet, recordSystemActivityLog } from '../firebase';
 import { useCompany } from '../utils/companyContext';
+import {
+  sanitizeNameInput,
+  sanitizePhoneInput,
+  sanitizeDecimalInput,
+  hasDigitsInName,
+  hasLettersInNumber,
+  blockDigitsKeyDown,
+  blockLettersKeyDown,
+} from '../utils/inputValidation';
 import { isCompanyAdmin, isDeveloper } from '../utils/roles';
 import defaultSubaiLogo from '../assets/logo.png';
 
@@ -311,8 +320,17 @@ export default function Settings() {
     if (!firstName?.trim()) {
       return showToast('Validation Error', 'First name is required.', 'error');
     }
+    if (hasDigitsInName(firstName)) {
+      return showToast('Validation Error', 'Numbers are not allowed in First Name.', 'error');
+    }
     if (!lastName?.trim()) {
       return showToast('Validation Error', 'Last name is required.', 'error');
+    }
+    if (hasDigitsInName(lastName)) {
+      return showToast('Validation Error', 'Numbers are not allowed in Last Name.', 'error');
+    }
+    if (phone && hasLettersInNumber(phone)) {
+      return showToast('Validation Error', 'Letters are not allowed in Phone Number.', 'error');
     }
     if (!email?.trim() || !/^\S+@\S+\.\S+$/.test(email.trim())) {
       return showToast('Validation Error', 'Please enter a valid email address.', 'error');
@@ -877,9 +895,10 @@ export default function Settings() {
                     type="text"
                     required
                     value={settings.profile.firstName || ''}
+                    onKeyDown={blockDigitsKeyDown}
                     onChange={e => setSettings({
                       ...settings,
-                      profile: { ...settings.profile, firstName: e.target.value }
+                      profile: { ...settings.profile, firstName: sanitizeNameInput(e.target.value) }
                     })}
                     placeholder="Enter first name"
                     style={inputStyle}
@@ -891,9 +910,10 @@ export default function Settings() {
                     type="text"
                     required
                     value={settings.profile.lastName || ''}
+                    onKeyDown={blockDigitsKeyDown}
                     onChange={e => setSettings({
                       ...settings,
-                      profile: { ...settings.profile, lastName: e.target.value }
+                      profile: { ...settings.profile, lastName: sanitizeNameInput(e.target.value) }
                     })}
                     placeholder="Enter last name"
                     style={inputStyle}
@@ -916,11 +936,13 @@ export default function Settings() {
                 <div>
                   <label style={labelStyle}>Phone Number</label>
                   <input
-                    type="text"
+                    type="tel"
+                    inputMode="tel"
                     value={settings.profile.phone || ''}
+                    onKeyDown={blockLettersKeyDown}
                     onChange={e => setSettings({
                       ...settings,
-                      profile: { ...settings.profile, phone: e.target.value }
+                      profile: { ...settings.profile, phone: sanitizePhoneInput(e.target.value) }
                     })}
                     placeholder="+63 917 123 4567"
                     style={inputStyle}
@@ -1193,10 +1215,12 @@ export default function Settings() {
                   <label style={labelStyle}>Default Map Center Latitude</label>
                   <input
                     type="text"
+                    inputMode="decimal"
                     value={settings.systemConfig.mapCenterLat}
+                    onKeyDown={blockLettersKeyDown}
                     onChange={e => setSettings({
                       ...settings,
-                      systemConfig: { ...settings.systemConfig, mapCenterLat: e.target.value }
+                      systemConfig: { ...settings.systemConfig, mapCenterLat: sanitizeDecimalInput(e.target.value, { allowNegative: true }) }
                     })}
                     style={inputStyle}
                   />
@@ -1206,10 +1230,12 @@ export default function Settings() {
                   <label style={labelStyle}>Default Map Center Longitude</label>
                   <input
                     type="text"
+                    inputMode="decimal"
                     value={settings.systemConfig.mapCenterLng}
+                    onKeyDown={blockLettersKeyDown}
                     onChange={e => setSettings({
                       ...settings,
-                      systemConfig: { ...settings.systemConfig, mapCenterLng: e.target.value }
+                      systemConfig: { ...settings.systemConfig, mapCenterLng: sanitizeDecimalInput(e.target.value, { allowNegative: true }) }
                     })}
                     style={inputStyle}
                   />

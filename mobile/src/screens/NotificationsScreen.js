@@ -40,13 +40,17 @@ export default function NotificationsScreen({ navigation, route, user: propUser 
           }
         }
 
-        if (n.target === 'All Employees' || n.type === 'broadcast') return true;
+        if (n.target === 'All Employees' || n.target === 'All Staff' || n.workType === 'All Staff' || n.type === 'broadcast') return true;
 
-        const nEmpId = String(n.employeeId || '').trim();
+        const empIdNum = String(employee?.idNum || employee?.employeeId || '').trim().toLowerCase();
+        const nDocId = String(n.employeeDocId || '').trim();
+        const nEmpId = String(n.employeeId || '').trim().toLowerCase();
         const nName = String(n.employeeName || '').trim().toLowerCase();
         const nEmail = String(n.employeeEmail || '').trim().toLowerCase();
 
-        if (employeeId && nEmpId && nEmpId === employeeId) return true;
+        if (employeeId && nDocId && nDocId === String(employeeId).trim()) return true;
+        if (employeeId && nEmpId && nEmpId === String(employeeId).trim().toLowerCase()) return true;
+        if (empIdNum && nEmpId && nEmpId === empIdNum) return true;
         if (currentEmail && nEmail && nEmail === currentEmail) return true;
         if (employeeName && nName && nName === employeeName) return true;
         return false;

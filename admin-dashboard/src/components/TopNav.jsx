@@ -166,17 +166,8 @@ export default function TopNav({ user, onLogout, onMenuToggle }) {
     } catch(e) {}
   }, []);
 
-  // Auto-dismiss non-hovered critical popups after 15 seconds (readable window)
-  useEffect(() => {
-    if (criticalAlerts.length === 0) return;
-    const timer = setInterval(() => {
-      const now = Date.now();
-      setCriticalAlerts((prev) =>
-        prev.filter((alert) => alert.id === hoveredAlertId || now - (alert._shownAt || now) < 15000)
-      );
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [criticalAlerts.length, hoveredAlertId]);
+  // Notifications remain visible until explicitly dismissed or marked read by the admin
+  // (auto-dismiss timer removed per requirement so schedule-exceeded and security alerts never vanish silently)
 
   // Real-time Firestore notifications subscription & persistent anomaly bridge (Company Portal only)
   useEffect(() => {

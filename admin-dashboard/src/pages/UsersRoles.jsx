@@ -19,6 +19,7 @@ import {
   isCompanyAdmin,
 } from '../utils/roles';
 import { useCompany, DEFAULT_COMPANY_ID } from '../utils/companyContext';
+import { sanitizeNameInput, hasDigitsInName, blockDigitsKeyDown } from '../utils/inputValidation';
 import { ResponsiveContainer, PieChart, Pie, Cell, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid } from 'recharts';
 
 const STATUS_STYLE = {
@@ -277,6 +278,9 @@ export default function UsersRoles() {
   const handleSave = async () => {
     if (!form.name?.trim() || !form.email?.trim()) {
       return showToast('Validation Error', 'Full Name and Email Address are required.', 'error');
+    }
+    if (hasDigitsInName(form.name)) {
+      return showToast('Validation Error', 'Numbers are not allowed in Full Name.', 'error');
     }
     if (!editingCompanyAdminRow && !form.position?.trim()) {
       return showToast('Validation Error', 'Position / Title is required (e.g., HR, Manager, Supervisor).', 'error');
@@ -878,7 +882,8 @@ export default function UsersRoles() {
                 <label style={{ fontSize: 12, fontWeight: 700, color: '#374151', display: 'block', marginBottom: 5 }}>Full Name *</label>
                 <input
                   value={form.name}
-                  onChange={(e) => setForm({ ...form, name: e.target.value })}
+                  onKeyDown={blockDigitsKeyDown}
+                  onChange={(e) => setForm({ ...form, name: sanitizeNameInput(e.target.value) })}
                   placeholder="e.g. Maria Santos"
                   style={{ width: '100%', padding: '9px 12px', borderRadius: 8, border: '1px solid #E5E7EB', fontSize: 13, outline: 'none', boxSizing: 'border-box' }}
                 />

@@ -5,23 +5,25 @@ import L from 'leaflet';
 import { Search, Navigation, Wifi, WifiOff, MapPin, Crosshair, ChevronRight, ChevronLeft, Layers, ShieldAlert, CheckCircle2, Clock, BatteryCharging, Zap, Compass, RotateCcw, X, Phone, UserCheck, Shield, Building2, Truck, Activity, Users, Radio } from 'lucide-react';
 import 'leaflet/dist/leaflet.css';
 import { db, collection, onSnapshot, query } from '../firebase';
-import { isEmployeeOnSite, resolveEmployeeStatus, isEmployeeOnline, hasEmployeeCheckedOut } from '../utils/statusUtils';
+import { isEmployeeOnSite, resolveEmployeeStatus, isEmployeeOnline, hasEmployeeCheckedOut, observeEmployeeHeartbeats, isLiveTrackableStatus } from '../utils/statusUtils';
 import { useCompany } from '../utils/companyContext';
 
-// Google Maps Style Status Palette
+// Active-First Live Tracker Palette: Active / On Site / On Duty / Online appear in Green
 const STATUS_COLORS = {
-  'On Site':    '#1E8E3E', // Google Green
-  'On Duty':    '#1A73E8', // Google Blue
-  'Online':     '#0284C7', // Sky Blue
-  'In Transit': '#F9AB00', // Google Yellow/Amber
-  'Completed':  '#10B981', // Clean Emerald Green
-  'Offline':    '#70757A', // Google Gray
+  'On Site':    '#1E8E3E', // Active Green
+  'On Duty':    '#1E8E3E', // Active Green
+  'Online':     '#10B981', // Emerald Green
+  'Active':     '#1E8E3E', // Active Green
+  'In Transit': '#F59E0B', // En Route Amber
+  'Completed':  '#10B981',
+  'Offline':    '#70757A',
 };
 
 const STATUS_BG = {
   'On Site':    '#E6F4EA',
-  'On Duty':    '#E8F0FE',
-  'Online':     '#E0F2FE',
+  'On Duty':    '#E6F4EA',
+  'Online':     '#D1FAE5',
+  'Active':     '#E6F4EA',
   'In Transit': '#FEF7E0',
   'Completed':  '#ECFDF5',
   'Offline':    '#F1F3F4',
@@ -61,7 +63,7 @@ function createGooglePinIcon(initials, color, profilePic, isSelected = false, wo
   const pinHeight = size + 14;
   const avatarSize = size - 8;
   const isMobile = workType === 'Mobile Field Employee';
-  const pinColor = isOnline ? color : '#70757A';
+  const pinColor = color || '#1E8E3E';
 
   const avatarHtml = profilePic
     ? `<img src="${profilePic}" style="width:100%;height:100%;border-radius:50%;object-fit:cover;" />`
@@ -193,18 +195,44 @@ export default function LiveTracking() {
             });
           }
         });
-        setRawEmployees(Array.from(empMap.values()));
+        const dedupedList = Array.from(empMap.values());
+        observeEmployeeHeartbeats(dedupedList);
+        setRawEmployees(dedupedList);
       });
       const unsubSites = onSnapshot(query(collection(db, 'Sites')), (snap) => {
         setRawSites(snap.docs.map(d => ({ id: d.id, ...d.data() })));
       });
-      const unsubAtt = onSnapshot(query(collection(db, 'attendance')), (snap) => {
-        setRawAttendance(snap.docs.map(d => ({ id: d.id, ...d.data() })));
+      let attLower = [];
+      let attUpper = [];
+      const syncAtt = () => {
+        const merged = [...attUpper, ...attLower];
+        const unique = Array.from(new Map(merged.map(item => [item.id, item])).values());
+        setRawAttendance(unique);
+      };
+      const unsubAtt1 = onSnapshot(query(collection(db, 'attendance')), (snap) => {
+        attLower = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+        syncAtt();
       });
-      const unsubAsg = onSnapshot(query(collection(db, 'Assignments')), (snap) => {
-        setRawAssignments(snap.docs.map(d => ({ id: d.id, ...d.data() })));
+      const unsubAtt2 = onSnapshot(query(collection(db, 'Attendance')), (snap) => {
+        attUpper = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+        syncAtt();
       });
-      return () => { unsubEmp(); unsubSites(); unsubAtt(); unsubAsg(); };
+      let asgUpper = [];
+      let asgLower = [];
+      const syncAsg = () => {
+        const merged = [...asgUpper, ...asgLower];
+        const unique = Array.from(new Map(merged.map(item => [item.id, item])).values());
+        setRawAssignments(unique);
+      };
+      const unsubAsg1 = onSnapshot(query(collection(db, 'Assignments')), (snap) => {
+        asgUpper = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+        syncAsg();
+      });
+      const unsubAsg2 = onSnapshot(query(collection(db, 'assignments')), (snap) => {
+        asgLower = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+        syncAsg();
+      });
+      return () => { unsubEmp(); unsubSites(); unsubAtt1(); unsubAtt2(); unsubAsg1(); unsubAsg2(); };
     } catch (e) {
       console.warn('Live tracking error:', e);
     }
@@ -212,7 +240,22 @@ export default function LiveTracking() {
 
   const getStatus = (emp) => getEmployeeStatus(emp, sites, attendance, assignments);
 
-  const filtered = employees.filter(emp => {
+  // Requirement 5: Display ONLY Online, On Site, On Duty, In Transit, or Active employees.
+  // Offline and Completed employees are automatically removed from Live Tracking.
+  const activeEmployees = employees.filter(emp => isLiveTrackableStatus(getStatus(emp)));
+
+  // Keep selected telemetry card synced with live snapshot and auto-clear if employee checks out / goes offline
+  useEffect(() => {
+    if (!selected) return;
+    const fresh = activeEmployees.find(e => e.id === selected.id);
+    if (!fresh) {
+      setSelected(null);
+    } else if (fresh !== selected) {
+      setSelected(fresh);
+    }
+  }, [activeEmployees, selected]);
+
+  const filtered = activeEmployees.filter(emp => {
     const matchS = emp.name?.toLowerCase().includes(search.toLowerCase()) || emp.idNum?.includes(search);
     const effStatus = getStatus(emp);
     const matchF = filter === 'all' || effStatus.toLowerCase().replace(' ', '') === filter.toLowerCase().replace(' ', '');
@@ -231,8 +274,8 @@ export default function LiveTracking() {
     }
     return { ...emp, lat, lng };
   }).filter(e => e.lat && e.lng);
-  const onlineCount = employees.filter(e => isEmployeeOnline(e)).length;
-  const filteredOnlineCount = filtered.filter(e => isEmployeeOnline(e)).length;
+  const onlineCount = activeEmployees.length;
+  const filteredOnlineCount = filtered.length;
 
   // Google Maps Tile Layers
   const tileUrls = {
@@ -242,13 +285,11 @@ export default function LiveTracking() {
   };
 
   const FILTER_OPTIONS = [
-    { id: 'all', label: 'All', icon: Users, color: '#1A73E8', count: employees.length },
-    { id: 'onsite', label: 'On Site', icon: MapPin, color: '#1E8E3E', count: employees.filter(e => isEmployeeOnSite(e, sites, assignments, attendance)).length },
-    { id: 'onduty', label: 'On Duty', icon: Activity, color: '#1A73E8', count: employees.filter(e => getStatus(e) === 'On Duty').length },
-    { id: 'online', label: 'Online', icon: Wifi, color: '#0284C7', count: employees.filter(e => getStatus(e) === 'Online').length },
-    { id: 'intransit', label: 'In Transit', icon: Truck, color: '#F9AB00', count: employees.filter(e => getStatus(e) === 'In Transit').length },
-    { id: 'completed', label: 'Completed', icon: CheckCircle2, color: '#10B981', count: employees.filter(e => getStatus(e) === 'Completed').length },
-    { id: 'offline', label: 'Offline', icon: WifiOff, color: '#70757A', count: employees.filter(e => getStatus(e) === 'Offline').length },
+    { id: 'all', label: 'All Active', icon: Users, color: '#1E8E3E', count: activeEmployees.length },
+    { id: 'onsite', label: 'On Site', icon: MapPin, color: '#1E8E3E', count: activeEmployees.filter(e => getStatus(e) === 'On Site').length },
+    { id: 'onduty', label: 'On Duty', icon: Activity, color: '#1E8E3E', count: activeEmployees.filter(e => getStatus(e) === 'On Duty').length },
+    { id: 'online', label: 'Online', icon: Wifi, color: '#10B981', count: activeEmployees.filter(e => getStatus(e) === 'Online').length },
+    { id: 'intransit', label: 'In Transit', icon: Truck, color: '#F59E0B', count: activeEmployees.filter(e => getStatus(e) === 'In Transit').length },
   ];
 
   return (
@@ -295,17 +336,17 @@ export default function LiveTracking() {
           {selected && <MapFlyTo target={selected} />}
           {!selected && <MapFitBounds boundsLocations={mappable.map(e => ({ lat: e.lat, lng: e.lng }))} />}
 
-          {/* Employee Marker Pins */}
+          {/* Employee Marker Pins (Active / Online Employees Only) */}
           {mappable.map(emp => {
-            const isOnline = isEmployeeOnline(emp);
             const status = getStatus(emp);
+            const isActiveStatus = isLiveTrackableStatus(status);
             const initials = emp.name?.split(' ').map(n => n[0]).join('').toUpperCase() || '?';
-            const color = STATUS_COLORS[status] || STATUS_COLORS.Offline;
+            const color = STATUS_COLORS[status] || '#1E8E3E';
             return (
               <Marker
                 key={emp.id}
                 position={[emp.lat, emp.lng]}
-                icon={createGooglePinIcon(initials, color, emp.profilePic, selected?.id === emp.id, emp.workType, isOnline)}
+                icon={createGooglePinIcon(initials, color, emp.profilePic, selected?.id === emp.id, emp.workType, isActiveStatus)}
                 eventHandlers={{ click: () => setSelected(emp) }}
                 zIndexOffset={selected?.id === emp.id ? 1000 : 0}
               >
@@ -320,10 +361,10 @@ export default function LiveTracking() {
                         <div style={{ fontSize: 11, color: '#5F6368' }}>{emp.email || 'Employee'}</div>
                       </div>
                     </div>
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '6px 10px', background: STATUS_BG[status] || '#F1F3F4', borderRadius: 8, fontSize: 11, fontWeight: 600, color }}>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '6px 10px', background: STATUS_BG[status] || '#E6F4EA', borderRadius: 8, fontSize: 11, fontWeight: 600, color }}>
                       <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                        <span style={{ width: 6, height: 6, borderRadius: '50%', background: color, ...(isOnline ? { boxShadow: `0 0 6px ${color}` } : {}) }} />
-                        {status} {isOnline ? '(Online)' : '(Offline)'}
+                        <span style={{ width: 6, height: 6, borderRadius: '50%', background: color, boxShadow: `0 0 6px ${color}` }} />
+                        {status} (Active)
                       </span>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 10, color: '#5F6368' }}>
                         {emp.workType === 'Mobile Field Employee' ? <Truck size={12} color="#F9AB00" /> : <Building2 size={12} color="#1A73E8" />}
@@ -425,9 +466,9 @@ export default function LiveTracking() {
             {selected ? (
               /* Selected Employee Profile Panel */
               (() => {
-                const isSelectedOnline = isEmployeeOnline(selected);
                 const selectedStatus = getStatus(selected);
-                const selectedColor = STATUS_COLORS[selectedStatus] || STATUS_COLORS.Offline;
+                const isSelectedOnline = isLiveTrackableStatus(selectedStatus) || isEmployeeOnline(selected);
+                const selectedColor = STATUS_COLORS[selectedStatus] || '#1E8E3E';
                 return (
                   <div style={{ padding: 20, display: 'flex', flexDirection: 'column', gap: 16 }}>
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
@@ -545,12 +586,12 @@ export default function LiveTracking() {
                   </span>
                 </div>
                 {filtered.length === 0 ? (
-                  <div style={{ padding: 30, textAlign: 'center', color: '#70757A', fontSize: 13 }}>No employees matching query.</div>
+                  <div style={{ padding: 30, textAlign: 'center', color: '#70757A', fontSize: 13 }}>No active or online employees right now.</div>
                 ) : (
                   filtered.map(emp => {
-                    const isOnline = isEmployeeOnline(emp);
                     const status = getStatus(emp);
-                    const color = STATUS_COLORS[status] || STATUS_COLORS.Offline;
+                    const isOnline = isLiveTrackableStatus(status);
+                    const color = STATUS_COLORS[status] || '#1E8E3E';
                     const initials = emp.name?.split(' ').map(n => n[0]).join('').toUpperCase() || '?';
                     return (
                       <div

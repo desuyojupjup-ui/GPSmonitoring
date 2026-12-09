@@ -1036,7 +1036,7 @@ export default function NotificationsPage() {
                     onChange={e => setBroadcastForm({ ...broadcastForm, type: e.target.value })}
                     style={inputStyle}
                   >
-                    <option value="Alert">Alert (High Priority)</option>
+                    <option value="Alert">Alert (Urgent)</option>
                     <option value="System">System Notice</option>
                     <option value="Geofence">Geofence Event</option>
                     <option value="Message">Standard Message</option>

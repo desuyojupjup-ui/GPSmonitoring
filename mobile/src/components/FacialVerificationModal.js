@@ -21,6 +21,9 @@ import {
   addDoc,
   updateDoc,
   doc,
+  query,
+  where,
+  getDocs,
   onSnapshot,
   serverTimestamp,
   ensureAuthenticatedSession,
@@ -44,6 +47,45 @@ import FaceBiometricEngine from './FaceBiometricEngine';
 
 export const FACE_REG_REQUIRED_MSG = 'Face registration required before verification.';
 export const FACE_MATCH_DISTANCE_THRESHOLD = 0.50; // Strict ResNet-34 128-D Euclidean cutoff (same person ~0.20–0.46; different person ~0.58–0.95+)
+
+export const getFaceRegCacheKey = (email) =>
+  email ? `subai_face_reg_${String(email).trim().toLowerCase()}` : null;
+
+export async function saveFaceRegistrationCache(email, info) {
+  const key = getFaceRegCacheKey(email);
+  if (!key || !info) return;
+  try {
+    await AsyncStorage.setItem(key, JSON.stringify({
+      faceRegistered: true,
+      faceRegisteredAt: info.faceRegisteredAt || new Date().toISOString(),
+      faceReferenceSignature: info.faceReferenceSignature || null,
+      faceReferencePhoto: info.faceReferencePhoto || null,
+      savedAt: Date.now(),
+    }));
+  } catch (_) {}
+}
+
+export async function loadFaceRegistrationCache(email) {
+  const key = getFaceRegCacheKey(email);
+  if (!key) return null;
+  try {
+    const raw = await AsyncStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed?.faceRegistered && (parsed.faceReferencePhoto || parsed.faceReferenceSignature?.version === 2)) {
+      return parsed;
+    }
+  } catch (_) {}
+  return null;
+}
+
+export async function clearFaceRegistrationCache(email) {
+  const key = getFaceRegCacheKey(email);
+  if (!key) return;
+  try {
+    await AsyncStorage.removeItem(key);
+  } catch (_) {}
+}
 
 function generateVerificationId() {
   return `VID-${Date.now()}-${Math.random().toString(36).substring(2, 7).toUpperCase()}`;
@@ -153,8 +195,29 @@ export default function FacialVerificationModal({
 
   const effectiveFaceRegistered = Boolean(
     localFaceRef ||
-    (employee?.faceRegistered && (employee?.faceReferencePhoto || employee?.faceReferenceSignature))
+    (employee?.faceRegistered && (employee?.faceReferencePhoto || employee?.faceReferenceSignature?.version === 2))
   );
+
+  // Hydrate persisted face registration from AsyncStorage on mount/open so it never flips back to Required
+  useEffect(() => {
+    let active = true;
+    const empEmail = employee?.email;
+    if (!visible || !empEmail) return;
+    if (employee?.faceClearedAt && !employee?.faceRegistered) {
+      clearFaceRegistrationCache(empEmail);
+      setLocalFaceRef(null);
+      return;
+    }
+    if (employee?.faceRegistered && (employee?.faceReferencePhoto || employee?.faceReferenceSignature?.version === 2)) {
+      return;
+    }
+    loadFaceRegistrationCache(empEmail).then((cached) => {
+      if (active && cached) {
+        setLocalFaceRef(cached);
+      }
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [visible, employee?.email, employee?.faceRegistered, employee?.faceClearedAt]);
 
   // Reset state when modal opens
   useEffect(() => {
@@ -260,12 +323,28 @@ export default function FacialVerificationModal({
           return;
         }
 
-        if (!emp.id) {
+        const normalizedEmail = String(emp.email || '').trim().toLowerCase();
+        // Resolve authoritative Firestore doc IDs (never fail silently on fallback/cached IDs or duplicate legacy employee docs)
+        const targetDocIds = new Set();
+        const rawEmpId = emp.id ? String(emp.id) : '';
+        if (rawEmpId && rawEmpId !== 'emp_fallback' && !rawEmpId.startsWith('cached_')) {
+          targetDocIds.add(rawEmpId);
+        }
+        if (normalizedEmail) {
+          try {
+            const emailSnap = await getDocs(query(collection(db, 'employees'), where('email', '==', normalizedEmail)));
+            emailSnap.docs.forEach((d) => targetDocIds.add(d.id));
+          } catch (_) {}
+        }
+
+        if (targetDocIds.size === 0) {
           setStage('result');
           setResult('Error');
-          setStatusMessage('Employee profile not loaded. Please try again.');
+          setStatusMessage('Employee profile not loaded. Please check your connection and try again.');
           return;
         }
+
+        const primaryEmpDocId = Array.from(targetDocIds)[0];
 
         const liveSigV2 = {
           version: 2,
@@ -280,20 +359,30 @@ export default function FacialVerificationModal({
           faceReferencePhoto: photoData,
           faceReferenceSignature: liveSigV2,
           faceRegisteredAt: regTimestamp,
+          faceClearedAt: null,
           faceUpdatedAt: serverTimestamp(),
           ...(activeAuthUid && !((syncedAuthUser?.email || '').toLowerCase().includes('admin@')) ? { uid: activeAuthUid } : {}),
         };
 
-        try {
-          await updateDoc(doc(db, 'employees', emp.id), faceUpdatePayload);
-        } catch (regErr) {
-          const isPermErr = regErr?.code === 'permission-denied' || String(regErr?.message || '').toLowerCase().includes('insufficient permissions');
-          if (isPermErr) {
-            // Re-sync user_profiles/{uid} once and retry
-            await syncEmployeeUserProfile({ ...emp, companyId }).catch(() => {});
-            await updateDoc(doc(db, 'employees', emp.id), faceUpdatePayload);
-          } else {
-            throw regErr;
+        const writeToEmployeeDoc = async (docId) => {
+          try {
+            await updateDoc(doc(db, 'employees', docId), faceUpdatePayload);
+          } catch (regErr) {
+            const isPermErr = regErr?.code === 'permission-denied' || String(regErr?.message || '').toLowerCase().includes('insufficient permissions');
+            if (isPermErr) {
+              await syncEmployeeUserProfile({ ...emp, id: docId, companyId }).catch(() => {});
+              await updateDoc(doc(db, 'employees', docId), faceUpdatePayload);
+            } else {
+              throw regErr;
+            }
+          }
+        };
+
+        await writeToEmployeeDoc(primaryEmpDocId);
+        // Keep any duplicate docs for the same employee email in sync so snapshots never revert Registered -> Required
+        for (const extraDocId of targetDocIds) {
+          if (extraDocId !== primaryEmpDocId) {
+            await writeToEmployeeDoc(extraDocId).catch(() => {});
           }
         }
 
@@ -301,12 +390,12 @@ export default function FacialVerificationModal({
         await addDoc(collection(db, 'facial_verifications'), {
           companyId,
           verificationId: `REG-${Date.now()}`,
-          verificationRequestId: `face_reg_${emp.id}_${Date.now()}`,
-          employeeId: emp.idNum || emp.id,
-          employeeDocId: emp.id,
+          verificationRequestId: `face_reg_${primaryEmpDocId}_${Date.now()}`,
+          employeeId: emp.idNum || primaryEmpDocId,
+          employeeDocId: primaryEmpDocId,
           employeeUid: activeAuthUid,
           employeeName: emp.name || 'Employee',
-          employeeEmail: (emp.email || '').trim().toLowerCase(),
+          employeeEmail: normalizedEmail,
           employeeType: emp.workType || emp.employeeType || emp.type || 'Employee',
           siteId: assignment?.siteId || emp.assignedSiteId || null,
           siteName: assignment?.siteName || assignment?.site || emp.assignedSite || 'Assigned Worksite',
@@ -328,11 +417,11 @@ export default function FacialVerificationModal({
 
         await addDoc(collection(db, 'ActivityLogs'), {
           companyId,
-          employee_id: emp.id,
-          employeeId: emp.id,
+          employee_id: primaryEmpDocId,
+          employeeId: primaryEmpDocId,
           employeeUid: activeAuthUid,
           employeeName: emp.name || 'Employee',
-          employeeEmail: (emp.email || '').trim().toLowerCase(),
+          employeeEmail: normalizedEmail,
           action: 'Registered Face Reference',
           type: 'Face Registration',
           status: 'Normal',
@@ -345,7 +434,9 @@ export default function FacialVerificationModal({
           faceReferencePhoto: photoData,
           faceReferenceSignature: liveSigV2,
           faceRegisteredAt: regTimestamp,
+          faceClearedAt: null,
         };
+        await saveFaceRegistrationCache(normalizedEmail, registeredInfo);
         setLocalFaceRef(registeredInfo);
         setResult('Registered');
         setConfidenceScore(100);

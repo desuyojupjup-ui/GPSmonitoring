@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { MapContainer, TileLayer, Marker, Popup, Circle, useMap } from 'react-leaflet';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
-import { resolveEmployeeStatus } from '../utils/statusUtils';
+import { resolveEmployeeStatus, isLiveTrackableStatus } from '../utils/statusUtils';
 
 // Fix Leaflet default marker icons
 delete L.Icon.Default.prototype._getIconUrl;
@@ -14,10 +14,10 @@ L.Icon.Default.mergeOptions({
 
 const STATUS_COLORS = {
   'On Site': '#10B981',
-  'On Duty': '#3B82F6',
+  'On Duty': '#10B981',
+  'Online': '#10B981',
+  'Active': '#10B981',
   'In Transit': '#F59E0B',
-  'Completed': '#10B981',
-  'Offline': '#9CA3AF',
 };
 
 function createEmojiIcon(initials, color, profilePic) {
@@ -85,7 +85,9 @@ function MapFocusController({ focusedEmployee, locations = {} }) {
 }
 
 export default function MapTracking({ employees = [], sites = [], assignments = [], attendance = [], locations = {}, onFullscreen, focusedEmployee = null, onClearFocus = null }) {
-  const mappableEmployees = employees.filter(e => (e.lat && e.lng) || locations[e.id]);
+  // Display ONLY active/online employees on the live map (hide Offline & Completed)
+  const activeEmployees = employees.filter(emp => isLiveTrackableStatus(resolveEmployeeStatus(emp, sites, assignments, attendance)));
+  const mappableEmployees = activeEmployees.filter(e => (e.lat && e.lng) || locations[e.id]);
   const mappableLocations = mappableEmployees.map(emp => ({
     lat: emp.lat || locations[emp.id]?.lat,
     lng: emp.lng || locations[emp.id]?.lng
@@ -171,14 +173,11 @@ export default function MapTracking({ employees = [], sites = [], assignments = 
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>
         </button>
       </div>
-      {/* Legend */}
+      {/* Legend (Active / Online Employees Only) */}
       <div className="map-legend-premium">
         {[
-          { label: 'On Site',    color: '#10B981' },
-          { label: 'On Duty',    color: '#3B82F6' },
-          { label: 'In Transit', color: '#F59E0B' },
-          { label: 'Completed',  color: '#10B981' },
-          { label: 'Offline',    color: '#9CA3AF' },
+          { label: 'Active / On Site', color: '#10B981' },
+          { label: 'In Transit',       color: '#F59E0B' },
         ].map(l => (
           <div key={l.label} className="legend-premium-item">
             <div className="legend-premium-dot" style={{ background: l.color }} />

@@ -150,12 +150,13 @@ export function validateSiteVisitAction({
     };
   }
 
-  const accuracyBuffer = Math.min(Math.max(Number(coords.accuracy) || 0, 0), 40);
+  // Requirement 7D: Strict designated geofence validation — no +40m accuracy grace buffer
+  // so employees can ONLY mark Arrived/Departure when physically inside the designated geofence radius
   const geo = evaluateGeofence(Number(coords.latitude), Number(coords.longitude), {
     ...site,
     lat: lat != null ? Number(lat) : null,
     lng: lng != null ? Number(lng) : null,
-    radius: baseRadius + accuracyBuffer,
+    radius: baseRadius,
     polygon,
   });
 
@@ -500,6 +501,23 @@ class TravelMonitorService {
 
   getEstimatedMinutesForCurrentLeg() {
     const dest = this.getCurrentTargetDestination();
+    const prevName = String(this.previousDestination?.name || '').trim().toLowerCase();
+    const destName = String(dest?.name || '').trim().toLowerCase();
+
+    // Check explicit per-route travel times (Location A -> Location B) first
+    const routeLegs = Array.isArray(this.assignment?.routeTravelTimes) && this.assignment.routeTravelTimes.length > 0
+      ? this.assignment.routeTravelTimes
+      : (Array.isArray(this.employee?.routeTravelTimes) ? this.employee.routeTravelTimes : []);
+    if (prevName && destName && routeLegs.length > 0) {
+      const matchedLeg = routeLegs.find((leg) =>
+        String(leg?.fromSite || '').trim().toLowerCase() === prevName &&
+        String(leg?.toSite || '').trim().toLowerCase() === destName
+      );
+      if (matchedLeg && Number(matchedLeg.estimatedMinutes) > 0) {
+        return Number(matchedLeg.estimatedMinutes);
+      }
+    }
+
     return Number(
       dest?.estimatedTravelMinutes ??
       this.assignment?.estimatedTravelTimeMinutes ??
@@ -509,13 +527,8 @@ class TravelMonitorService {
   }
 
   getGraceMinutesForCurrentLeg() {
-    const dest = this.getCurrentTargetDestination();
-    return Number(
-      dest?.gracePeriodMinutes ??
-      this.assignment?.travelGracePeriodMinutes ??
-      this.assignment?.allowedGracePeriod ??
-      10
-    ) || 10;
+    // Requirement 3B: Travel Grace removed — evaluate strictly against each route's configured travel time
+    return 0;
   }
 
   getSnapshot() {
@@ -618,7 +631,7 @@ class TravelMonitorService {
           radius: parseRadius(sObj.radius ?? item.radius ?? schedMatch?.radius ?? assignment?.geofenceRadius ?? 100),
           polygon: sObj.polygon || null,
           estimatedTravelMinutes: Number(schedMatch?.estimatedTravelMinutes ?? assignment?.estimatedTravelTimeMinutes ?? 30) || 30,
-          gracePeriodMinutes: Number(schedMatch?.gracePeriodMinutes ?? assignment?.travelGracePeriodMinutes ?? 10) || 10,
+          gracePeriodMinutes: 0,
         });
       });
     } else if (schedArr.length > 0) {
@@ -633,7 +646,7 @@ class TravelMonitorService {
           radius: parseRadius(sc.radius ?? assignment?.geofenceRadius ?? 100),
           polygon: null,
           estimatedTravelMinutes: Number(sc.estimatedTravelMinutes ?? assignment?.estimatedTravelTimeMinutes ?? 30) || 30,
-          gracePeriodMinutes: Number(sc.gracePeriodMinutes ?? assignment?.travelGracePeriodMinutes ?? 10) || 10,
+          gracePeriodMinutes: 0,
         });
       });
     }
@@ -977,7 +990,9 @@ class TravelMonitorService {
           hour12: true,
         });
         const originName = this.previousDestination?.name || 'Previous Destination';
-        const desc = `Travel time exceeded from ${originName} to ${currentTarget.name}. Expected arrival: ${expectedArrivalStr} (allowed ${evalRes.allowedWindowMinutes}m incl. ${graceMins}m grace); still not arrived at ${actualNowStr} (${evalRes.elapsedMinutes}m elapsed).`;
+        const desc = graceMins > 0
+          ? `Travel time exceeded from ${originName} to ${currentTarget.name}. Expected arrival: ${expectedArrivalStr} (allowed ${evalRes.allowedWindowMinutes}m incl. ${graceMins}m grace); still not arrived at ${actualNowStr} (${evalRes.elapsedMinutes}m elapsed).`
+          : `Travel time exceeded from ${originName} to ${currentTarget.name}. Expected arrival: ${expectedArrivalStr} (configured route time: ${estMins}m); still not arrived at ${actualNowStr} (${evalRes.elapsedMinutes}m elapsed).`;
 
         try {
           await writeSecurityEvent({

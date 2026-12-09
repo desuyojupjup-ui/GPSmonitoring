@@ -7,6 +7,7 @@ import Swal from 'sweetalert2';
 import { db, collection, onSnapshot, addDoc, updateDoc, deleteDoc, doc, query } from '../firebase';
 import { showToast, showConfirmDelete } from '../utils/toast';
 import { useCompany } from '../utils/companyContext';
+import { sanitizeDecimalInput, sanitizeIntegerInput, blockLettersKeyDown } from '../utils/inputValidation';
 import { ResponsiveContainer, PieChart, Pie, Cell, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid, AreaChart, Area } from 'recharts';
 
 const CustomPieTooltip = ({ active, payload }) => {
@@ -987,10 +988,15 @@ export default function Sites() {
                     <div style={{ position: 'relative' }}>
                       <Navigation size={14} color="#94A3B8" style={{ position: 'absolute', left: 10, top: 11 }} />
                       <input
-                        type="number"
-                        step="0.0001"
-                        value={form.lat || ''}
-                        onChange={e => setForm(p => ({ ...p, lat: parseFloat(e.target.value) || 0 }))}
+                        type="text"
+                        inputMode="decimal"
+                        value={form.lat ?? ''}
+                        onKeyDown={blockLettersKeyDown}
+                        onChange={e => {
+                          const cleaned = sanitizeDecimalInput(e.target.value, { allowNegative: true });
+                          const parsed = parseFloat(cleaned);
+                          setForm(p => ({ ...p, lat: isNaN(parsed) ? cleaned : parsed }));
+                        }}
                         style={{ width: '100%', padding: '8px 10px 8px 30px', borderRadius: 10, border: '1.5px solid #E2E8F0', fontSize: 12, outline: 'none', background: '#FFFFFF', boxSizing: 'border-box', color: '#0F172A', fontWeight: 600 }}
                       />
                     </div>
@@ -1000,10 +1006,15 @@ export default function Sites() {
                     <div style={{ position: 'relative' }}>
                       <Navigation size={14} color="#94A3B8" style={{ position: 'absolute', left: 10, top: 11 }} />
                       <input
-                        type="number"
-                        step="0.0001"
-                        value={form.lng || ''}
-                        onChange={e => setForm(p => ({ ...p, lng: parseFloat(e.target.value) || 0 }))}
+                        type="text"
+                        inputMode="decimal"
+                        value={form.lng ?? ''}
+                        onKeyDown={blockLettersKeyDown}
+                        onChange={e => {
+                          const cleaned = sanitizeDecimalInput(e.target.value, { allowNegative: true });
+                          const parsed = parseFloat(cleaned);
+                          setForm(p => ({ ...p, lng: isNaN(parsed) ? cleaned : parsed }));
+                        }}
                         style={{ width: '100%', padding: '8px 10px 8px 30px', borderRadius: 10, border: '1.5px solid #E2E8F0', fontSize: 12, outline: 'none', background: '#FFFFFF', boxSizing: 'border-box', color: '#0F172A', fontWeight: 600 }}
                       />
                     </div>
@@ -1015,15 +1026,16 @@ export default function Sites() {
                     <label style={{ fontSize: 11, fontWeight: 700, color: '#475569' }}>Geofence Radius (meters)</label>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                       <input
-                        type="number"
-                        min={20}
-                        max={3000}
-                        step={5}
-                        value={form.radius || 20}
+                        type="text"
+                        inputMode="numeric"
+                        value={form.radius ?? 20}
+                        onKeyDown={blockLettersKeyDown}
                         onChange={e => {
-                          const val = parseInt(e.target.value);
-                          setForm(p => ({ ...p, radius: isNaN(val) ? '' : Math.max(20, val) }));
+                          const cleaned = sanitizeIntegerInput(e.target.value);
+                          const val = parseInt(cleaned, 10);
+                          setForm(p => ({ ...p, radius: isNaN(val) ? '' : Math.min(3000, Math.max(1, val)) }));
                         }}
+                        onBlur={() => setForm(p => ({ ...p, radius: Math.max(20, Number(p.radius) || 20) }))}
                         style={{
                           width: 68,
                           padding: '2px 6px',

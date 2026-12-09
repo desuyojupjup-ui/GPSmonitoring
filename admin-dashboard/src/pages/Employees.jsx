@@ -7,6 +7,7 @@ import { showToast, showConfirmDelete } from '../utils/toast';
 import { useCompany, DEFAULT_COMPANY_ID } from '../utils/companyContext';
 import { ResponsiveContainer, PieChart, Pie, Cell, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid } from 'recharts';
 import { isEmployeeOnline, observeEmployeeHeartbeats, hasEmployeeCheckedOut, hasActiveSiteAssignment, hasActiveShiftSchedule, resolveEmployeeWorkType } from '../utils/statusUtils';
+import { sanitizeNameInput, hasDigitsInName, blockDigitsKeyDown } from '../utils/inputValidation';
 export { isEmployeeOnline };
 
 const CustomPieTooltip = ({ active, payload }) => {
@@ -57,30 +58,6 @@ const CustomBarTooltip = ({ active, payload }) => {
   return null;
 };
 
-const CustomGeofenceTooltip = ({ active, payload }) => {
-  if (active && payload && payload.length) {
-    const data = payload[0];
-    return (
-      <div style={{
-        background: '#FFFFFF',
-        border: '1px solid #E2E8F0',
-        borderRadius: '10px',
-        padding: '8px 12px',
-        boxShadow: '0 10px 25px -5px rgba(0, 0, 0, 0.1)',
-        fontSize: '12px',
-        fontWeight: '600',
-        zIndex: 99
-      }}>
-        <div style={{ color: data.payload.color || '#0F172A', display: 'flex', alignItems: 'center', gap: '6px' }}>
-          <span style={{ width: 8, height: 8, borderRadius: '50%', background: data.payload.color }}></span>
-          {data.name}: <strong style={{ color: '#0F172A' }}>{data.value}</strong> ({data.payload.pct}%)
-        </div>
-      </div>
-    );
-  }
-  return null;
-};
-
 const STATUS_STYLE = {
   'On Site':    { background: '#D1FAE5', color: '#065F46', dot: '#10B981' },
   'On Duty':    { background: '#DBEAFE', color: '#1E40AF', dot: '#3B82F6' },
@@ -118,11 +95,6 @@ export function getEmployeeStatus(emp, customNow, assignments = []) {
 const WORK_TYPE_STYLE = {
   'Fixed Site Employee':   { bg: '#EDE9FE', color: '#5B21B6', icon: Building2 },
   'Mobile Field Employee': { bg: '#FEF3C7', color: '#92400E', icon: Truck },
-};
-
-const GEOFENCE_STATUS_STYLE = {
-  'Inside Assigned Site':  { bg: '#D1FAE5', color: '#065F46' },
-  'Outside Assigned Site': { bg: '#FEE2E2', color: '#991B1B' },
 };
 
 export const to12hTime = (t) => {
@@ -306,7 +278,6 @@ export default function Employees() {
   const fixedCount  = employees.filter(e => e.workType === 'Fixed Site Employee').length;
   const mobileCount = employees.filter(e => e.workType === 'Mobile Field Employee').length;
   const unassignedCount = employees.filter(e => !e.workType).length;
-  const outsideCount= employees.filter(e => e.workType === 'Fixed Site Employee' && e.geofenceStatus === 'Outside Assigned Site').length;
   const inTransitCount = employees.filter(e => e.status === 'In Transit' && e.workType === 'Mobile Field Employee').length;
 
   const totalEmployees = employees.length || 1;
@@ -327,24 +298,14 @@ export default function Employees() {
 
   // Helper: get employee effective status taking into account assignments and schedule
   const getStatus = (emp) => getEmployeeStatus(emp, null, assignments);
+  const activeOnlineCount = employees.filter(e => ['On Site', 'On Duty', 'Online', 'In Transit', 'Active'].includes(getStatus(e))).length;
 
   // Chart 2: Status Breakdown Bar Data
   const statusChartData = [
-    { name: 'On Duty', count: employees.filter(e => getStatus(e) === 'On Duty' || getStatus(e) === 'On Site').length, fill: '#3B82F6' },
+    { name: 'On Duty', count: employees.filter(e => getStatus(e) === 'On Duty' || getStatus(e) === 'On Site').length, fill: '#10B981' },
     { name: 'Online', count: employees.filter(e => getStatus(e) === 'Online').length, fill: '#0284C7' },
     { name: 'In Transit', count: employees.filter(e => getStatus(e) === 'In Transit').length, fill: '#F59E0B' },
     { name: 'Offline', count: employees.filter(e => getStatus(e) === 'Offline').length, fill: '#94A3B8' },
-  ];
-
-  // Chart 3: Geofence Compliance Data (Fixed Site Employees only)
-  const fixedEmployeesList = employees.filter(e => e.workType === 'Fixed Site Employee');
-  const fixedTotal = fixedEmployeesList.length || 1;
-  const insideGeofenceCount = fixedEmployeesList.filter(e => e.geofenceStatus === 'Inside Assigned Site' || e.geofenceStatus === 'Inside Site' || !e.geofenceStatus).length;
-  const outsideGeofenceCount = fixedEmployeesList.filter(e => e.geofenceStatus === 'Outside Assigned Site' || e.geofenceStatus === 'Outside Site').length;
-
-  const geofenceChartData = [
-    { name: 'Inside Site', value: insideGeofenceCount, color: '#10B981', pct: fixedEmployeesList.length ? ((insideGeofenceCount / fixedTotal) * 100).toFixed(0) : '0' },
-    { name: 'Outside Site', value: outsideGeofenceCount, color: '#EF4444', pct: fixedEmployeesList.length ? ((outsideGeofenceCount / fixedTotal) * 100).toFixed(0) : '0' },
   ];
 
   const filtered = employees.filter(emp => {
@@ -471,6 +432,7 @@ export default function Employees() {
     const emailValid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail);
 
     if (!trimmedName) return 'Full Name is required.';
+    if (hasDigitsInName(trimmedName)) return 'Full Name cannot contain numbers.';
 
     if (!trimmedEmail) return 'Email Address is required.';
     if (!emailValid) return 'Please enter a valid email address (e.g. employee@gmail.com).';
@@ -698,6 +660,7 @@ export default function Employees() {
         email: trimmedEmail,
         username: trimmedUsername,
         idNum: trimmedIdNum,
+        status: existing ? (existing.status || 'Offline') : 'Offline',
         workType: effectiveWorkType,
         employeeType: effectiveWorkType,
         ...(createdUid ? { uid: createdUid } : {}),
@@ -757,10 +720,10 @@ export default function Employees() {
         {/* ── Work Type KPI Cards ── */}
         <div className="responsive-kpi-4" style={{ marginBottom: 20 }}>
           {[
-            { label:'Fixed Site Employees',     value: fixedCount,    color:'#5B21B6', bg:'#EDE9FE', icon: Building2 },
-            { label:'Mobile Field Employees',    value: mobileCount,   color:'#92400E', bg:'#FEF3C7', icon: Truck },
-            { label:'Employees Outside Geofence',value: outsideCount,  color:'#991B1B', bg:'#FEE2E2', icon: ShieldAlert },
-            { label:'Employees In Transit',      value: inTransitCount,color:'#1E40AF', bg:'#DBEAFE', icon: Navigation },
+            { label:'Fixed Site Employees',     value: fixedCount,        color:'#5B21B6', bg:'#EDE9FE', icon: Building2 },
+            { label:'Mobile Field Employees',   value: mobileCount,       color:'#92400E', bg:'#FEF3C7', icon: Truck },
+            { label:'Active / Online Staff',    value: activeOnlineCount, color:'#065F46', bg:'#D1FAE5', icon: UserCheck },
+            { label:'Employees In Transit',     value: inTransitCount,    color:'#1E40AF', bg:'#DBEAFE', icon: Navigation },
           ].map(({ label, value, color, bg, icon: Icon }) => (
             <div key={label} style={{ background:'white', border:`1.5px solid ${bg}`, borderRadius:12, padding:'14px 18px', display:'flex', alignItems:'center', gap:14, boxShadow:'0 2px 6px rgba(0,0,0,0.05)' }}>
               <div style={{ width:40, height:40, borderRadius:10, background:bg, display:'flex', alignItems:'center', justifyContent:'center', flexShrink:0 }}>
@@ -834,7 +797,7 @@ export default function Employees() {
                         style={{ cursor:'pointer', accentColor:'#1E5ADB', width:15, height:15 }}
                       />
                     </th>
-                    {['USER','ID NUMBER','DEPT / TYPE','WORK TYPE','GEOFENCE STATUS','STATUS','DATE REG.','ACTIONS'].map(h => (
+                    {['USER','ID NUMBER','DEPT / TYPE','WORK TYPE','STATUS','DATE REG.','ACTIONS'].map(h => (
                       <th key={h} style={{ padding:'12px 14px', textAlign:'left', color:'#6B7280', fontWeight:700, fontSize:10, letterSpacing:'0.05em', whiteSpace:'nowrap' }}>{h}</th>
                     ))}
                   </tr>
@@ -843,7 +806,7 @@ export default function Employees() {
                   {currentPageItems.map(emp => {
                     const wtStyle = WORK_TYPE_STYLE[emp.workType] || WORK_TYPE_STYLE['Fixed Site Employee'];
                     const WTIcon  = wtStyle.icon;
-                    const gfStyle = emp.geofenceStatus ? (GEOFENCE_STATUS_STYLE[emp.geofenceStatus] || {}) : null;
+                    const hasFaceId = Boolean(emp.faceRegistered && (emp.faceReferencePhoto || emp.faceReferenceSignature?.version === 2));
                     const isSelected = selectedIds.includes(emp.id);
                     return (
                       <tr key={emp.id} style={{ borderBottom:'1px solid #F3F4F6', background: isSelected ? '#EFF6FF' : 'transparent' }}>
@@ -864,14 +827,14 @@ export default function Employees() {
                               <div style={{ fontWeight:600, color:'#111827', display:'flex', alignItems:'center', gap:6 }}>
                                 <span>{emp.name}</span>
                                 <span
-                                  title={emp.faceRegistered && emp.faceReferencePhoto ? 'Face registered for verification' : 'Face registration required before verification'}
+                                  title={hasFaceId ? 'Face registered for verification' : 'Face registration required before verification'}
                                   style={{
                                     fontSize:9.5, fontWeight:700, padding:'1px 6px', borderRadius:10,
-                                    background: emp.faceRegistered && emp.faceReferencePhoto ? '#D1FAE5' : '#FEF3C7',
-                                    color: emp.faceRegistered && emp.faceReferencePhoto ? '#065F46' : '#92400E',
+                                    background: hasFaceId ? '#D1FAE5' : '#FEF3C7',
+                                    color: hasFaceId ? '#065F46' : '#92400E',
                                   }}
                                 >
-                                  {emp.faceRegistered && emp.faceReferencePhoto ? 'Face ID ✓' : 'No Face ID'}
+                                  {hasFaceId ? 'Face ID ✓' : 'No Face ID'}
                                 </span>
                               </div>
                               <div style={{ fontSize:11, color:'#6B7280' }}>{emp.email}</div>
@@ -893,20 +856,6 @@ export default function Employees() {
                               <Clock size={10} color="#94A3B8" />
                               <span>{emp.shift || emp.shiftTime}</span>
                             </div>
-                          )}
-                        </td>
-                        <td style={{ padding:'12px 14px' }}>
-                          {emp.workType === 'Fixed Site Employee' && emp.geofenceStatus ? (
-                            <div style={{ display:'inline-flex', alignItems:'center', gap:5, background:gfStyle?.bg || '#F3F4F6', color:gfStyle?.color || '#374151', padding:'4px 8px', borderRadius:6, fontWeight:600, fontSize:10, whiteSpace:'nowrap' }}>
-                              {emp.geofenceStatus === 'Outside Assigned Site' && <ShieldAlert size={11} />}
-                              {emp.geofenceStatus}
-                            </div>
-                          ) : emp.workType === 'Mobile Field Employee' ? (
-                            <div style={{ display:'inline-flex', alignItems:'center', gap:5, background:'#FEF3C7', color:'#92400E', padding:'4px 8px', borderRadius:6, fontWeight:600, fontSize:10 }}>
-                              <Navigation size={11} /> En Route
-                            </div>
-                          ) : (
-                            <span style={{ color:'#D1D5DB', fontSize:12 }}>—</span>
                           )}
                         </td>
                         <td style={{ padding:'12px 14px' }}>
@@ -974,7 +923,6 @@ export default function Employees() {
                   {emptyRowsCount > 0 && Array.from({ length: emptyRowsCount }).map((_, idx) => (
                     <tr key={`empty-row-${idx}`} style={{ height: 38, borderBottom: '1px dashed #F8FAFC' }}>
                       <td style={{ padding: '8px 14px', color: '#E2E8F0', fontSize: 11, textAlign: 'center' }}>—</td>
-                      <td style={{ padding: '8px 14px', color: '#E2E8F0', fontSize: 11 }}>—</td>
                       <td style={{ padding: '8px 14px', color: '#E2E8F0', fontSize: 11 }}>—</td>
                       <td style={{ padding: '8px 14px', color: '#E2E8F0', fontSize: 11 }}>—</td>
                       <td style={{ padding: '8px 14px', color: '#E2E8F0', fontSize: 11 }}>—</td>
@@ -1120,7 +1068,7 @@ export default function Employees() {
                   <div style={{ fontSize: 11, color: '#64748B', marginTop: 2 }}>Real-time telemetry & presence insights</div>
                 </div>
                 <span style={{ fontSize: 11, fontWeight: 700, background: '#EFF6FF', color: '#1E5ADB', padding: '4px 10px', borderRadius: 12 }}>
-                  3 Charts
+                  2 Charts
                 </span>
               </div>
 
@@ -1234,76 +1182,6 @@ export default function Employees() {
                 </div>
               </div>
 
-              <div style={{ height: 1, background: '#F1F5F9', margin: '14px 0' }} />
-
-              {/* CHART 3: Geofence Security & Compliance (Pie / Donut Chart) */}
-              <div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-                  <div style={{ fontSize: 12, fontWeight: 700, color: '#334155', display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <ShieldAlert size={14} color="#EF4444" /> 3. Geofence Compliance
-                  </div>
-                  <span style={{ fontSize: 10, fontWeight: 700, background: outsideGeofenceCount > 0 ? '#FEE2E2' : '#D1FAE5', color: outsideGeofenceCount > 0 ? '#991B1B' : '#065F46', padding: '2px 7px', borderRadius: 10 }}>
-                    {outsideGeofenceCount > 0 ? `${outsideGeofenceCount} Outside` : '100% Inside'}
-                  </span>
-                </div>
-
-                <div style={{ position: 'relative', width: '100%', height: 135 }}>
-                  <ResponsiveContainer width="100%" height="100%">
-                    <PieChart>
-                      <Pie
-                        data={geofenceChartData}
-                        cx="50%"
-                        cy="50%"
-                        innerRadius={36}
-                        outerRadius={54}
-                        paddingAngle={4}
-                        dataKey="value"
-                        stroke="none"
-                      >
-                        {geofenceChartData.map((entry, index) => (
-                          <Cell key={`cell-geo-${index}`} fill={entry.color} />
-                        ))}
-                      </Pie>
-                      <Tooltip content={<CustomGeofenceTooltip />} />
-                    </PieChart>
-                  </ResponsiveContainer>
-
-                  <div style={{
-                    position: 'absolute',
-                    top: '50%',
-                    left: '50%',
-                    transform: 'translate(-50%, -50%)',
-                    textAlign: 'center',
-                    pointerEvents: 'none'
-                  }}>
-                    <div style={{ fontSize: 15, fontWeight: 800, color: outsideGeofenceCount > 0 ? '#DC2626' : '#10B981', lineHeight: 1 }}>
-                      {((insideGeofenceCount / totalEmployees) * 100).toFixed(0)}%
-                    </div>
-                    <div style={{ fontSize: 8, fontWeight: 700, color: '#64748B', textTransform: 'uppercase', marginTop: 2 }}>Compliant</div>
-                  </div>
-                </div>
-
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginTop: 4 }}>
-                  <div style={{ background: '#F8FAFC', borderRadius: 8, padding: '7px 10px', border: '1px solid #F1F5F9' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 10, color: '#64748B', fontWeight: 600 }}>
-                      <span style={{ width: 6, height: 6, borderRadius: '50%', background: '#10B981' }}></span> Inside Site
-                    </div>
-                    <div style={{ fontSize: 13, fontWeight: 800, color: '#0F172A', marginTop: 2 }}>
-                      {insideGeofenceCount} <span style={{ fontSize: 10, fontWeight: 600, color: '#10B981' }}>({((insideGeofenceCount / totalEmployees) * 100).toFixed(0)}%)</span>
-                    </div>
-                  </div>
-
-                  <div style={{ background: '#F8FAFC', borderRadius: 8, padding: '7px 10px', border: '1px solid #F1F5F9' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 10, color: '#64748B', fontWeight: 600 }}>
-                      <span style={{ width: 6, height: 6, borderRadius: '50%', background: '#EF4444' }}></span> Outside Site
-                    </div>
-                    <div style={{ fontSize: 13, fontWeight: 800, color: '#0F172A', marginTop: 2 }}>
-                      {outsideGeofenceCount} <span style={{ fontSize: 10, fontWeight: 600, color: '#EF4444' }}>({((outsideGeofenceCount / totalEmployees) * 100).toFixed(0)}%)</span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
             </div>
           </div>
         </div>
@@ -1409,7 +1287,8 @@ export default function Employees() {
                       <input
                         type="text"
                         value={form.name || ''}
-                        onChange={e => { setSaveError(''); setForm(p => ({ ...p, name: e.target.value })); }}
+                        onKeyDown={blockDigitsKeyDown}
+                        onChange={e => { setSaveError(''); setForm(p => ({ ...p, name: sanitizeNameInput(e.target.value) })); }}
                         placeholder="e.g. John Doe"
                         style={{ width: '100%', padding: '10px 14px 10px 38px', borderRadius: 12, border: '1.5px solid #E2E8F0', fontSize: 13, outline: 'none', background: '#FFFFFF', boxSizing: 'border-box', color: '#0F172A', fontWeight: 500 }}
                       />
@@ -1469,10 +1348,10 @@ export default function Employees() {
                 </div>
               </div>
 
-              {/* Section 2: Account Credentials & Status */}
+              {/* Section 2: Account Credentials */}
               <div style={{ borderTop: '1px solid #F1F5F9', paddingTop: 14 }}>
                 <div style={{ fontSize: 11.5, fontWeight: 800, color: '#1E5ADB', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: 10 }}>
-                  2. Account Information &amp; Status
+                  2. Account Information
                 </div>
                 <div className="responsive-form-grid-2" style={{ gap: '14px 18px', alignItems: 'start' }}>
                   <div>
@@ -1544,19 +1423,6 @@ export default function Employees() {
                       }}
                     />
                   </div>
-
-                  <div>
-                    <label style={{ fontSize: 11, fontWeight: 700, color: '#475569', display: 'block', marginBottom: 6 }}>Account Status</label>
-                    <select
-                      value={form.status || 'Offline'}
-                      onChange={e => setForm(p => ({ ...p, status: e.target.value }))}
-                      style={{ width: '100%', padding: '10px 14px', borderRadius: 12, border: '1.5px solid #E2E8F0', fontSize: 13, outline: 'none', background: '#FFFFFF', boxSizing: 'border-box', color: '#0F172A', fontWeight: 500 }}
-                    >
-                      <option value="Offline">Active (Offline until mobile login)</option>
-                      <option value="Online">Online</option>
-                      <option value="Inactive">Inactive / Suspended</option>
-                    </select>
-                  </div>
                 </div>
               </div>
 
@@ -1596,10 +1462,10 @@ export default function Employees() {
                     <span style={{ fontWeight: 700, color: '#334155' }}>Face Registration Status:</span>
                     <span style={{
                       fontWeight: 700, padding: '3px 10px', borderRadius: 12,
-                      background: form.faceRegistered && form.faceReferencePhoto ? '#D1FAE5' : '#FEF3C7',
-                      color: form.faceRegistered && form.faceReferencePhoto ? '#065F46' : '#92400E',
+                      background: (form.faceRegistered && (form.faceReferencePhoto || form.faceReferenceSignature?.version === 2)) ? '#D1FAE5' : '#FEF3C7',
+                      color: (form.faceRegistered && (form.faceReferencePhoto || form.faceReferenceSignature?.version === 2)) ? '#065F46' : '#92400E',
                     }}>
-                      {form.faceRegistered && form.faceReferencePhoto ? 'Registered ✓' : 'Not Registered (Required on Mobile)'}
+                      {(form.faceRegistered && (form.faceReferencePhoto || form.faceReferenceSignature?.version === 2)) ? 'Registered ✓' : 'Not Registered (Required on Mobile)'}
                     </span>
                   </div>
                 )}

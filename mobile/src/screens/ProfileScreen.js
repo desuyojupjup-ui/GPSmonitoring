@@ -7,7 +7,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { auth, db, signOut, signInWithEmailAndPassword, updatePassword, EmailAuthProvider, reauthenticateWithCredential, collection, query, where, onSnapshot, doc, updateDoc, getDocs, getCleanEmployeeEmail, performGlobalLogout, setMobileCompanyScope, subscribeToCompanyBranding } from '../firebase';
 
 import DelayIncidentModal from '../components/DelayIncidentModal';
-import FacialVerificationModal from '../components/FacialVerificationModal';
+import FacialVerificationModal, { loadFaceRegistrationCache, saveFaceRegistrationCache, clearFaceRegistrationCache } from '../components/FacialVerificationModal';
 import PrivacyNoticeModal, { hasAcknowledgedPrivacyNotice } from '../components/PrivacyNoticeModal';
 import presenceService from '../services/presenceService';
 
@@ -140,8 +140,25 @@ export default function ProfileScreen({ navigation, route, user: propUser, onLog
   const employeeTypeLabel = isFieldEmployee ? 'Mobile Field Employee' : 'Fixed Employee';
 
   const lastEmpKeyRef = React.useRef('');
+  const confirmedFaceRegRef = React.useRef(null);
+  const [persistedFaceRegistered, setPersistedFaceRegistered] = useState(false);
+
+  const isFaceRegistered = Boolean(
+    persistedFaceRegistered ||
+    (employee?.faceRegistered && (employee?.faceReferencePhoto || employee?.faceReferenceSignature?.version === 2))
+  );
+
   useEffect(() => {
     if (!currentEmail) return;
+
+    // Hydrate confirmed Face ID registration from AsyncStorage so status never flips back to Required
+    loadFaceRegistrationCache(currentEmail).then((cachedFace) => {
+      if (cachedFace?.faceRegistered) {
+        confirmedFaceRegRef.current = cachedFace;
+        setPersistedFaceRegistered(true);
+        setEmployee((prev) => (prev ? { ...prev, ...cachedFace } : prev));
+      }
+    }).catch(() => {});
 
     // Load locally cached avatar on startup for immediate display
     AsyncStorage.getItem('subai_cached_profile_pic_' + currentEmail).then(cached => {
@@ -157,7 +174,8 @@ export default function ProfileScreen({ navigation, route, user: propUser, onLog
 
       let matchingDoc = null;
       if (!snapshot.empty) {
-        matchingDoc = snapshot.docs.find(d => {
+        // Prefer a doc that already carries faceRegistered === true if duplicate docs exist
+        const matchingDocs = snapshot.docs.filter(d => {
           const data = d.data();
           const empMail = (data.email || data.empEmail || '').trim().toLowerCase();
           const empUid = (data.uid || data.firebaseUid || d.id || '').toString().trim().toLowerCase();
@@ -165,7 +183,8 @@ export default function ProfileScreen({ navigation, route, user: propUser, onLog
           if (empMail && empMail === currentEmail) return true;
           if (emailPrefix && empMail && empMail.startsWith(emailPrefix + '@')) return true;
           return false;
-        }) || snapshot.docs[0];
+        });
+        matchingDoc = matchingDocs.find(d => d.data()?.faceRegistered === true) || matchingDocs[0] || snapshot.docs[0];
       }
 
       let empData = null;
@@ -184,6 +203,26 @@ export default function ProfileScreen({ navigation, route, user: propUser, onLog
         };
       }
 
+      // Requirement 7A: Persist accurate Face ID registration state & only clear if Admin explicitly reset it (faceClearedAt)
+      const docHasFace = Boolean(empData.faceRegistered && (empData.faceReferencePhoto || empData.faceReferenceSignature?.version === 2));
+      if (empData.faceClearedAt && !empData.faceRegistered) {
+        confirmedFaceRegRef.current = null;
+        setPersistedFaceRegistered(false);
+        clearFaceRegistrationCache(currentEmail).catch(() => {});
+      } else if (docHasFace) {
+        const faceInfo = {
+          faceRegistered: true,
+          faceReferencePhoto: empData.faceReferencePhoto || null,
+          faceReferenceSignature: empData.faceReferenceSignature || null,
+          faceRegisteredAt: empData.faceRegisteredAt || null,
+        };
+        confirmedFaceRegRef.current = faceInfo;
+        setPersistedFaceRegistered(true);
+        saveFaceRegistrationCache(currentEmail, faceInfo).catch(() => {});
+      } else if (confirmedFaceRegRef.current) {
+        empData = { ...empData, ...confirmedFaceRegRef.current };
+      }
+
       const empKey = JSON.stringify({ 
         id: empData.id, 
         companyId: empData.companyId || 'company_default',
@@ -198,6 +237,7 @@ export default function ProfileScreen({ navigation, route, user: propUser, onLog
         profilePic: empData.profilePic,
         faceRegistered: Boolean(empData.faceRegistered),
         faceRegisteredAt: empData.faceRegisteredAt || null,
+        faceClearedAt: empData.faceClearedAt || null,
         privacyNoticeAcknowledged: Boolean(empData.privacyNoticeAcknowledged),
       });
       if (empKey !== lastEmpKeyRef.current) {
@@ -274,6 +314,8 @@ export default function ProfileScreen({ navigation, route, user: propUser, onLog
       navigation.navigate('Tasks');
     } else if (title === 'My Attendance') {
       navigation.navigate('Attendance');
+    } else if (title === 'Notifications') {
+      navigation.navigate('Notifications', { employee, user: propUser });
     } else if (title === 'Anomaly Alerts') {
       navigation.navigate('AnomalyAlerts', { employee, user: propUser });
     } else if (title === 'Report Incident / Delay') {
@@ -284,6 +326,8 @@ export default function ProfileScreen({ navigation, route, user: propUser, onLog
     } else if (title === 'Settings') {
       setActiveModal('settings');
     } else if (title === 'Face ID Registration') {
+      // Requirement 7C: Disabled once registered (Admin can still request verification anytime)
+      if (isFaceRegistered) return;
       setShowFaceRegModal(true);
     } else if (title === 'Change Password') {
       setCurrentPassword('');
@@ -689,6 +733,21 @@ export default function ProfileScreen({ navigation, route, user: propUser, onLog
             <Ionicons name="chevron-forward" size={18} color="#94A3B8" />
           </TouchableOpacity>
 
+          {/* Notifications (Requirement 7D) */}
+          <TouchableOpacity 
+            style={[styles.menuRowItem, isDarkMode && styles.darkBorder]} 
+            onPress={() => handleMenuPress('Notifications')}
+            activeOpacity={0.7}
+          >
+            <View style={styles.menuItemLeft}>
+              <View style={[styles.iconBadge, { backgroundColor: '#EEF2FF' }]}>
+                <Ionicons name="notifications-outline" size={18} color="#4F46E5" />
+              </View>
+              <Text style={[styles.menuItemTitle, isDarkMode && styles.darkText]}>Notifications</Text>
+            </View>
+            <Ionicons name="chevron-forward" size={18} color="#94A3B8" />
+          </TouchableOpacity>
+
           {/* Item 5: Anomaly Alerts (Red) */}
           <TouchableOpacity 
             style={[styles.menuRowItem, { borderBottomWidth: 0 }]} 
@@ -707,30 +766,44 @@ export default function ProfileScreen({ navigation, route, user: propUser, onLog
 
         {/* ── 5. Menu Group 2: Support & Updates (Matches Group 2 in screenshot) ── */}
         <View style={[styles.menuSectionCard, isDarkMode && styles.darkCard, isDarkMode && styles.darkBorder]}>
-          {/* Face ID Registration (Requirement 8) */}
+          {/* Face ID Registration (Requirements 7A & 7C: Persistent status, disabled/grayed out after registration) */}
           <TouchableOpacity 
-            style={[styles.menuRowItem, isDarkMode && styles.darkBorder]} 
+            style={[
+              styles.menuRowItem,
+              isDarkMode && styles.darkBorder,
+              isFaceRegistered && { opacity: 0.55, backgroundColor: isDarkMode ? '#1E293B' : '#F8FAFC' },
+            ]} 
             onPress={() => handleMenuPress('Face ID Registration')}
-            activeOpacity={0.7}
+            disabled={isFaceRegistered}
+            activeOpacity={isFaceRegistered ? 1 : 0.7}
           >
             <View style={styles.menuItemLeft}>
-              <View style={[styles.iconBadge, { backgroundColor: employee?.faceRegistered ? '#D1FAE5' : '#FEF3C7' }]}>
-                <Ionicons name="scan-outline" size={18} color={employee?.faceRegistered ? '#059669' : '#D97706'} />
+              <View style={[styles.iconBadge, { backgroundColor: isFaceRegistered ? '#E2E8F0' : '#FEF3C7' }]}>
+                <Ionicons name={isFaceRegistered ? 'checkmark-circle' : 'scan-outline'} size={18} color={isFaceRegistered ? '#64748B' : '#D97706'} />
               </View>
-              <Text style={[styles.menuItemTitle, isDarkMode && styles.darkText]}>Face ID Registration</Text>
+              <View>
+                <Text style={[styles.menuItemTitle, isDarkMode && styles.darkText, isFaceRegistered && { color: '#64748B' }]}>
+                  Face ID Registration
+                </Text>
+                {isFaceRegistered && (
+                  <Text style={{ fontSize: 10.5, color: '#94A3B8', marginTop: 1 }}>
+                    Completed • Admin can request verification anytime
+                  </Text>
+                )}
+              </View>
             </View>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
               <View style={{
-                backgroundColor: employee?.faceRegistered ? '#D1FAE5' : '#FEF3C7',
+                backgroundColor: isFaceRegistered ? '#D1FAE5' : '#FEF3C7',
                 paddingHorizontal: 8,
                 paddingVertical: 2,
                 borderRadius: 10,
               }}>
-                <Text style={{ fontSize: 11, fontWeight: '700', color: employee?.faceRegistered ? '#065F46' : '#92400E' }}>
-                  {employee?.faceRegistered ? 'Registered' : 'Required'}
+                <Text style={{ fontSize: 11, fontWeight: '700', color: isFaceRegistered ? '#065F46' : '#92400E' }}>
+                  {isFaceRegistered ? 'Registered ✓' : 'Required'}
                 </Text>
               </View>
-              <Ionicons name="chevron-forward" size={18} color="#94A3B8" />
+              {!isFaceRegistered && <Ionicons name="chevron-forward" size={18} color="#94A3B8" />}
             </View>
           </TouchableOpacity>
 
@@ -1337,6 +1410,9 @@ export default function ProfileScreen({ navigation, route, user: propUser, onLog
         triggerType="registration"
         onClose={() => setShowFaceRegModal(false)}
         onFaceRegistered={(info) => {
+          confirmedFaceRegRef.current = info;
+          setPersistedFaceRegistered(true);
+          lastEmpKeyRef.current = '';
           setEmployee(prev => prev ? { ...prev, ...info } : prev);
         }}
       />

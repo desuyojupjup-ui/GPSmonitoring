@@ -36,7 +36,7 @@ import {
   syncEmployeeUserProfile,
 } from '../firebase';
 
-import FacialVerificationModal from '../components/FacialVerificationModal';
+import FacialVerificationModal, { loadFaceRegistrationCache, saveFaceRegistrationCache, clearFaceRegistrationCache } from '../components/FacialVerificationModal';
 import DelayIncidentModal from '../components/DelayIncidentModal';
 import SecurityWarningModal from '../components/SecurityWarningModal';
 import ActionConfirmModal from '../components/ActionConfirmModal';
@@ -265,8 +265,11 @@ export default function HomeScreen({ navigation, route, user: propUser }) {
         const st = String(d.status || d.verificationStatus || '').trim().toLowerCase();
         if (st !== 'pending') return;
 
-        // Match target employee by ID or email
-        const idMatch = employee?.id && String(d.employeeId || '') === String(employee.id);
+        // Match target employee by docId, idNum, employeeId, or email
+        const idMatch = Boolean(
+          (employee?.id && (String(d.employeeDocId || '') === String(employee.id) || String(d.employeeId || '') === String(employee.id))) ||
+          (employee?.idNum && String(d.employeeId || '') === String(employee.idNum))
+        );
         const emailMatch = currentEmail && String(d.employeeEmail || '').trim().toLowerCase() === currentEmail;
         if (!idMatch && !emailMatch) return;
 
@@ -518,11 +521,67 @@ export default function HomeScreen({ navigation, route, user: propUser }) {
     navigation.navigate('AnomalyAlerts', { employee, assignment, assignedSitesList, user: propUser });
   };
 
+  const confirmedFaceRegRef = useRef(null);
+  const [persistedFaceRegistered, setPersistedFaceRegistered] = useState(false);
+  const [unreadNotifCount, setUnreadNotifCount] = useState(0);
+
+  const isFaceRegistered = Boolean(
+    persistedFaceRegistered ||
+    (employee?.faceRegistered && (employee?.faceReferencePhoto || employee?.faceReferenceSignature?.version === 2))
+  );
+
+  // Requirement 7D: Real-time unread notification badge listener
+  useEffect(() => {
+    if (!currentEmail && !employee?.id) return;
+    const empCompanyId = employee?.companyId || propUser?.companyId || 'company_default';
+    const empDocId = String(employee?.id || '').trim();
+    const empIdNum = String(employee?.idNum || employee?.employeeId || '').trim().toLowerCase();
+    const empNameLower = String(employee?.name || displayName || '').trim().toLowerCase();
+
+    const unsubNotifs = onSnapshot(collection(db, 'notifications'), (snap) => {
+      let unread = 0;
+      snap.docs.forEach((docSnap) => {
+        const n = docSnap.data();
+        if (!n) return;
+        if ((n.companyId || 'company_default') !== empCompanyId) return;
+        const targetRole = String(n.targetRole || n.type || '').toLowerCase();
+        if (targetRole === 'admin' || targetRole === 'admin_security_alert') return;
+        if (n.read === true || n.status === 'Read') return;
+
+        const isBroadcast = n.target === 'All Employees' || n.target === 'All Staff' || n.workType === 'All Staff' || n.type === 'broadcast';
+        const nDocId = String(n.employeeDocId || '').trim();
+        const nEmpId = String(n.employeeId || '').trim().toLowerCase();
+        const nEmail = String(n.employeeEmail || '').trim().toLowerCase();
+        const nName = String(n.employeeName || '').trim().toLowerCase();
+
+        const isMine = isBroadcast ||
+          (empDocId && nDocId && nDocId === empDocId) ||
+          (empDocId && nEmpId && nEmpId === empDocId.toLowerCase()) ||
+          (empIdNum && nEmpId && nEmpId === empIdNum) ||
+          (currentEmail && nEmail && nEmail === currentEmail) ||
+          (empNameLower && nName && nName === empNameLower);
+        if (isMine) unread++;
+      });
+      setUnreadNotifCount(unread);
+    }, () => {});
+    return () => unsubNotifs();
+  }, [currentEmail, employee?.id, employee?.idNum, employee?.name, employee?.companyId, displayName]);
+
   // 1. Fetch Employee Profile
   useEffect(() => {
     const timer = setTimeout(() => {
       setLoading(false);
     }, 1200);
+
+    if (currentEmail) {
+      loadFaceRegistrationCache(currentEmail).then((cachedFace) => {
+        if (cachedFace?.faceRegistered) {
+          confirmedFaceRegRef.current = cachedFace;
+          setPersistedFaceRegistered(true);
+          setEmployee((prev) => (prev ? { ...prev, ...cachedFace } : prev));
+        }
+      }).catch(() => {});
+    }
 
     const normalizedEmail = (currentEmail || '').trim().toLowerCase();
     const empQuery = normalizedEmail && !normalizedEmail.includes('admin@')
@@ -592,6 +651,26 @@ export default function HomeScreen({ navigation, route, user: propUser }) {
         };
       }
 
+      // Requirement 7A: Persist accurate Face ID registration state across snapshots
+      const docHasFace = Boolean(empData.faceRegistered && (empData.faceReferencePhoto || empData.faceReferenceSignature?.version === 2));
+      if (empData.faceClearedAt && !empData.faceRegistered) {
+        confirmedFaceRegRef.current = null;
+        setPersistedFaceRegistered(false);
+        if (currentEmail) clearFaceRegistrationCache(currentEmail).catch(() => {});
+      } else if (docHasFace) {
+        const faceInfo = {
+          faceRegistered: true,
+          faceReferencePhoto: empData.faceReferencePhoto || null,
+          faceReferenceSignature: empData.faceReferenceSignature || null,
+          faceRegisteredAt: empData.faceRegisteredAt || null,
+        };
+        confirmedFaceRegRef.current = faceInfo;
+        setPersistedFaceRegistered(true);
+        if (currentEmail) saveFaceRegistrationCache(currentEmail, faceInfo).catch(() => {});
+      } else if (confirmedFaceRegRef.current) {
+        empData = { ...empData, ...confirmedFaceRegRef.current };
+      }
+
       const empKey = JSON.stringify({
         id: empData.id,
         companyId: empData.companyId || 'company_default',
@@ -602,6 +681,7 @@ export default function HomeScreen({ navigation, route, user: propUser }) {
         employeeType: empData.employeeType,
         assignedSite: empData.assignedSite,
         assignedSites: empData.assignedSites,
+        completedSites: empData.completedSites,
         geofenceRadius: empData.geofenceRadius,
         shift: empData.shift,
         shiftTime: empData.shiftTime,
@@ -611,6 +691,7 @@ export default function HomeScreen({ navigation, route, user: propUser }) {
         scheduleDays: empData.scheduleDays,
         faceRegistered: Boolean(empData.faceRegistered),
         faceRegisteredAt: empData.faceRegisteredAt || null,
+        faceClearedAt: empData.faceClearedAt || null,
       });
       if (empKey !== lastEmpKeyRef.current) {
         lastEmpKeyRef.current = empKey;
@@ -750,7 +831,6 @@ export default function HomeScreen({ navigation, route, user: propUser }) {
       const composedShift = resolveShift(asgDoc, emp);
       const schedDetails = getShiftScheduleDetails(asgDoc, emp);
       const asgDate = asgDoc?.assignDate || asgDoc?.assignedAt || new Date().toISOString().split('T')[0];
-      const priority = asgDoc?.priority || 'Medium';
       const status = asgDoc?.status || 'Active';
 
       const cardAsg = {
@@ -768,7 +848,7 @@ export default function HomeScreen({ navigation, route, user: propUser }) {
         geofenceRadius: Number(asgDoc?.geofenceRadius) || resolvedSite?.radius || 100,
         locationSyncInterval: Number(asgDoc?.locationSyncInterval) || 30,
         estimatedTravelTimeMinutes: Number(asgDoc?.estimatedTravelTimeMinutes) || 30,
-        travelGracePeriodMinutes: Number(asgDoc?.travelGracePeriodMinutes) || 10,
+        routeTravelTimes: Array.isArray(asgDoc?.routeTravelTimes) ? asgDoc.routeTravelTimes : [],
         destinationSchedule: Array.isArray(asgDoc?.destinationSchedule) ? asgDoc.destinationSchedule : [],
         shift: composedShift,
         shiftSchedule: schedDetails.shiftSchedule,
@@ -779,7 +859,6 @@ export default function HomeScreen({ navigation, route, user: propUser }) {
         workDays: isVirtual ? schedDetails.workDays : (asgDoc?.workDays || asgDoc?.effectiveWorkDays || undefined),
         scheduledWorkingDays: schedDetails.scheduledWorkingDays,
         status: status,
-        priority: priority,
         assignDate: asgDate,
         isVirtualFromProfile: isVirtual,
       };
@@ -800,10 +879,9 @@ export default function HomeScreen({ navigation, route, user: propUser }) {
         workDays: isVirtual ? schedDetails.workDays : (asgDoc?.workDays || asgDoc?.effectiveWorkDays || undefined),
         scheduledWorkingDays: schedDetails.scheduledWorkingDays,
         date: asgDate,
-        priority: priority,
         status: status,
         estimatedTravelTimeMinutes: cardAsg.estimatedTravelTimeMinutes,
-        travelGracePeriodMinutes: cardAsg.travelGracePeriodMinutes,
+        routeTravelTimes: cardAsg.routeTravelTimes,
         assignment: cardAsg,
         site: resolvedSite,
       });
@@ -1901,17 +1979,29 @@ export default function HomeScreen({ navigation, route, user: propUser }) {
             />
           )}
           <View style={styles.actionNavGroup}>
+            {/* Requirement 7C: Grayed out & disabled once registered; Admin verification requests still open anytime */}
             <TouchableOpacity
-              style={styles.notifBtn}
+              style={[
+                styles.notifBtn,
+                isFaceRegistered && !pendingVerificationReq && { opacity: 0.38, backgroundColor: 'rgba(148, 163, 184, 0.25)' },
+              ]}
+              disabled={isFaceRegistered && !pendingVerificationReq}
               onPress={() => {
-                setFacialModalMode(employee?.faceRegistered ? 'verify' : 'register');
-                setFacialTriggerType('manual');
+                if (pendingVerificationReq) {
+                  setFacialModalMode('verify');
+                  setFacialTriggerType('admin_request');
+                  setShowFacialModal(true);
+                  return;
+                }
+                if (isFaceRegistered) return;
+                setFacialModalMode('register');
+                setFacialTriggerType('registration');
                 setShowFacialModal(true);
               }}
             >
               <Image
                 source={require('../../assets/identify.png')}
-                style={styles.identifyIcon}
+                style={[styles.identifyIcon, isFaceRegistered && !pendingVerificationReq && { tintColor: '#CBD5E1' }]}
                 resizeMode="contain"
               />
             </TouchableOpacity>
@@ -1930,6 +2020,13 @@ export default function HomeScreen({ navigation, route, user: propUser }) {
             </TouchableOpacity>
             <TouchableOpacity style={styles.notifBtn} onPress={() => navigation.navigate('Notifications', { employee, assignment, assignedSitesList, user: propUser })}>
               <Ionicons name="notifications-outline" size={22} color="white" />
+              {unreadNotifCount > 0 && (
+                <View style={styles.navBadge}>
+                  <Text style={styles.navBadgeText}>
+                    {unreadNotifCount > 9 ? '9+' : unreadNotifCount}
+                  </Text>
+                </View>
+              )}
             </TouchableOpacity>
           </View>
         </View>
@@ -2219,7 +2316,7 @@ export default function HomeScreen({ navigation, route, user: propUser }) {
             </Text>
             {travelStatus.expectedArrivalTime && (
               <Text style={{ fontSize: 10.5, color: '#64748B', marginTop: 2 }}>
-                ETA: {formatTimeDisplay(travelStatus.expectedArrivalTime)} (+{travelStatus.allowedGracePeriod}m grace)
+                ETA: {formatTimeDisplay(travelStatus.expectedArrivalTime)} (Route time: {travelStatus.estimatedTravelMinutes}m)
               </Text>
             )}
           </View>
@@ -2654,7 +2751,7 @@ export default function HomeScreen({ navigation, route, user: propUser }) {
                             ? { color: '#92400E' }
                             : null
                       ]}>
-                        {visitState === 'Completed' ? 'Visited' : (visitState === 'Arrived' ? 'On Site' : (siteItem.status || 'Active'))}
+                        {visitState === 'Completed' ? 'Completed' : (visitState === 'Arrived' ? 'On Site' : (siteItem.status || 'Active'))}
                       </Text>
                     </View>
                   </View>
@@ -2746,27 +2843,6 @@ export default function HomeScreen({ navigation, route, user: propUser }) {
                         <View style={styles.asgDetailRow}>
                           <Ionicons name="calendar-outline" size={15} color="#6B7280" />
                           <Text style={styles.asgDetailText}>Date: <Text style={styles.asgDetailBold}>{siteItem.date || 'Daily Scheduled'}</Text></Text>
-                        </View>
-                        <View style={styles.asgDetailRow}>
-                          <Ionicons
-                            name="flag-outline"
-                            size={15}
-                            color={
-                              (siteItem.priority || '').toLowerCase() === 'medium' ? '#F59E0B' :
-                                (siteItem.priority || '').toLowerCase() === 'low' ? '#10B981' : '#EF4444'
-                            }
-                          />
-                          <Text style={styles.asgDetailText}>
-                            Priority: <Text style={[
-                              styles.asgDetailBold,
-                              {
-                                color: (siteItem.priority || '').toLowerCase() === 'medium' ? '#F59E0B' :
-                                  (siteItem.priority || '').toLowerCase() === 'low' ? '#10B981' : '#EF4444'
-                              }
-                            ]}>
-                              {siteItem.priority || 'Medium'}
-                            </Text>
-                          </Text>
                         </View>
                       </>
                     )}
@@ -2862,6 +2938,9 @@ export default function HomeScreen({ navigation, route, user: propUser }) {
         triggerType={facialTriggerType}
         attendanceId={currentAttendanceIdRef.current}
         onFaceRegistered={(info) => {
+          confirmedFaceRegRef.current = info;
+          setPersistedFaceRegistered(true);
+          lastEmpKeyRef.current = '';
           setEmployee(prev => prev ? { ...prev, ...info } : prev);
         }}
         onVerified={(record) => {

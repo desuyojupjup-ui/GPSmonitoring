@@ -2299,38 +2299,8 @@ export default function Dashboard() {
         </div>
       </div>
 
-      {/* Bottom 3-column Grid */}
+      {/* Bottom 2-column Grid (Recent Location Logs removed per requirement) */}
       <div className="bottom-grid">
-
-        {/* Recent Location Logs */}
-        <div className="widget">
-          <div className="widget-header">
-            <div className="widget-title">Recent Location Logs</div>
-          </div>
-          <div className="activity-list">
-            {recentLogs.length === 0 ? (
-              <div style={{ padding: 20, textAlign: 'center', color: '#9CA3AF', fontSize: 13 }}>No recent activity.</div>
-            ) : recentLogs.slice(0, 5).map((a, i) => {
-              const empName = a.empName || a.employeeName || a.user || 'Unknown';
-              const timeStr = formatLogTime(a);
-              return (
-                <div key={i} className="activity-item">
-                  <div className="activity-avatar" style={{ background: '#3B82F6', overflow: 'hidden' }}>
-                    {getInitials(empName)}
-                  </div>
-                  <div className="activity-info">
-                    <div className="activity-name">{empName}</div>
-                    <div className="activity-action" style={{ color: '#6B7280', fontSize: 11 }}>{a.action || a.event || a.reason || 'Location Logged'}</div>
-                  </div>
-                  <div className="activity-time">{timeStr}</div>
-                </div>
-              );
-            })}
-          </div>
-          <button className="view-all-btn" onClick={() => setDrilldownType('all_employees')}>
-            View All Activity <ArrowRight size={14} />
-          </button>
-        </div>
 
         {/* Attendance Overview Chart */}
         <div className="widget">

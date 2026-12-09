@@ -18,6 +18,13 @@ import {
   isCompanyAdmin,
 } from '../utils/roles';
 import { useCompany, DEFAULT_COMPANY_ID, SUBSCRIPTION_PLANS } from '../utils/companyContext';
+import {
+  sanitizeNameInput,
+  sanitizeIntegerInput,
+  hasDigitsInName,
+  blockDigitsKeyDown,
+  blockLettersKeyDown,
+} from '../utils/inputValidation';
 
 const PROTECTED_EMAILS = new Set(['developer@subai.com']);
 
@@ -337,6 +344,9 @@ export default function DeveloperPortal() {
     if (!companyForm.name.trim()) {
       return showToast('Validation Error', 'Company Name is required.', 'error');
     }
+    if (companyForm.ownerName && hasDigitsInName(companyForm.ownerName)) {
+      return showToast('Validation Error', 'Numbers are not allowed in Owner Name.', 'error');
+    }
     const cleanName = companyForm.name.trim().toLowerCase();
     const dup = companies.find(
       (c) => c.id !== editingCompanyId && (c.name || '').trim().toLowerCase() === cleanName
@@ -347,6 +357,9 @@ export default function DeveloperPortal() {
 
     const shouldCreateAdmin = !editingCompanyId && companyForm.createAdminAccount;
     const cleanOwnerEmail = (companyForm.ownerEmail || '').trim().toLowerCase();
+    if (companyForm.ownerName && hasDigitsInName(companyForm.ownerName)) {
+      return showToast('Validation Error', 'Numbers are not allowed in Company Owner Name.', 'error');
+    }
     if (shouldCreateAdmin) {
       if (!companyForm.ownerName.trim() || !cleanOwnerEmail) {
         return showToast('Owner Details Required', 'Enter Company Owner Name and Owner Email to create their Company Admin login.', 'error');
@@ -393,7 +406,6 @@ export default function DeveloperPortal() {
         const created = await createCompany(payload);
 
         if (shouldCreateAdmin) {
-          const initialAdminStatus = payload.status === 'Pending' ? 'Pending Approval' : 'Active';
           await registerAdminUser({
             name: companyForm.ownerName.trim(),
             email: cleanOwnerEmail,
@@ -404,7 +416,7 @@ export default function DeveloperPortal() {
             companyName: created.name,
             access: `Full Company Admin Portal (${created.name})`,
             permissions: buildDefaultPermissionsForRole('Company Admin'),
-            status: initialAdminStatus,
+            status: 'Active',
           });
         }
 
@@ -530,6 +542,9 @@ export default function DeveloperPortal() {
     if (!adminForm.name.trim() || !adminForm.email.trim()) {
       return showToast('Validation Error', 'Full Name and Email Address are required.', 'error');
     }
+    if (hasDigitsInName(adminForm.name)) {
+      return showToast('Validation Error', 'Numbers are not allowed in Full Name.', 'error');
+    }
     const cleanEmail = adminForm.email.trim().toLowerCase();
     if (!/\S+@\S+\.\S+/.test(cleanEmail)) {
       return showToast('Validation Error', 'Please enter a valid email address.', 'error');
@@ -548,7 +563,9 @@ export default function DeveloperPortal() {
       return showToast('Duplicate Email', `Email "${cleanEmail}" is already registered.`, 'error');
     }
 
-    const targetIsDev = isDeveloper({ role: adminForm.role });
+    const existing = editingUserId ? allUsers.find((u) => u.id === editingUserId) : null;
+    // Account tier is automatic: Company Admin for all company owners (preserve existing Developer record if editing one)
+    const targetIsDev = Boolean(editingUserId && existing && isDeveloper(existing));
     if (!targetIsDev && !adminForm.companyId) {
       return showToast('Company Required', 'Select which company this Company Admin belongs to.', 'error');
     }
@@ -558,20 +575,19 @@ export default function DeveloperPortal() {
 
     setSavingUser(true);
     try {
-      const existing = editingUserId ? allUsers.find((u) => u.id === editingUserId) : null;
       const payload = {
         id: editingUserId || undefined,
         name: adminForm.name.trim(),
         email: cleanEmail,
         role: targetIsDev ? 'Developer' : 'Company Admin',
-        jobTitle: (adminForm.jobTitle || (targetIsDev ? 'System Provider / Developer' : 'Company Owner / Admin')).trim(),
+        jobTitle: targetIsDev ? 'System Provider / Developer' : 'Company Owner / Admin',
         companyId: assignedCompanyId,
         companyName: assignedCompanyName,
         access: targetIsDev
           ? 'Developer Portal — Companies, Subscriptions & System Monitoring'
           : `Full Company Admin Portal (${assignedCompanyName})`,
         permissions: buildDefaultPermissionsForRole(targetIsDev ? 'Developer' : 'Company Admin'),
-        status: adminForm.status || 'Active',
+        status: 'Active',
         lastLogin: existing?.lastLogin || 'Never',
       };
 
@@ -759,8 +775,8 @@ export default function DeveloperPortal() {
             </div>
           </div>
           <div style={{ fontSize: 28, fontWeight: 800, color: '#1E5ADB', marginTop: 8 }}>{companyAdminCount}</div>
-          <div style={{ fontSize: 11, color: pendingAdminApprovals > 0 ? '#D97706' : '#059669', fontWeight: 600, marginTop: 4 }}>
-            {pendingAdminApprovals > 0 ? `${pendingAdminApprovals} Pending Approval` : 'All Company Admins Approved'}
+          <div style={{ fontSize: 11, color: '#059669', fontWeight: 600, marginTop: 4 }}>
+            Company Admin accounts active
           </div>
         </div>
 
@@ -992,9 +1008,9 @@ export default function DeveloperPortal() {
       <div style={cardStyle}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16, flexWrap: 'wrap', gap: 12 }}>
           <div>
-            <h3 style={{ margin: 0, fontSize: 16, fontWeight: 800, color: '#0F172A' }}>Company Admin Approvals &amp; System Accounts</h3>
+            <h3 style={{ margin: 0, fontSize: 16, fontWeight: 800, color: '#0F172A' }}>Company Admin Accounts</h3>
             <p style={{ margin: '3px 0 0', fontSize: 12, color: '#64748B' }}>
-              Approve Company Owners / Company Admins for each customer. Company Admins sign in at the <strong>Company Admin Portal</strong> (<code>/login</code>) and cannot access this Developer Portal.
+              Manage each customer&apos;s <strong>Company Admin</strong> account. Company Admins sign in at the <strong>Company Admin Portal</strong> (<code>/login</code>) and cannot access this Developer Portal.
             </p>
           </div>
           <div className="responsive-toolbar">
@@ -1369,10 +1385,14 @@ export default function DeveloperPortal() {
               <div>
                 <label style={{ fontSize: 12, fontWeight: 700, color: '#374151', display: 'block', marginBottom: 5 }}>Max Employee Seat Limit</label>
                 <input
-                  type="number"
-                  min={1}
+                  type="text"
+                  inputMode="numeric"
                   value={companyForm.maxEmployees}
-                  onChange={(e) => setCompanyForm({ ...companyForm, maxEmployees: e.target.value })}
+                  onKeyDown={blockLettersKeyDown}
+                  onChange={(e) => {
+                    const cleaned = sanitizeIntegerInput(e.target.value);
+                    setCompanyForm({ ...companyForm, maxEmployees: cleaned === '' ? '' : Number(cleaned) });
+                  }}
                   style={{ width: '100%', padding: '9px 12px', borderRadius: 8, border: '1px solid #E5E7EB', fontSize: 13, boxSizing: 'border-box' }}
                 />
               </div>
@@ -1387,7 +1407,8 @@ export default function DeveloperPortal() {
                     <label style={{ fontSize: 12, fontWeight: 700, color: '#374151', display: 'block', marginBottom: 5 }}>Company Owner Name</label>
                     <input
                       value={companyForm.ownerName}
-                      onChange={(e) => setCompanyForm({ ...companyForm, ownerName: e.target.value })}
+                      onKeyDown={blockDigitsKeyDown}
+                      onChange={(e) => setCompanyForm({ ...companyForm, ownerName: sanitizeNameInput(e.target.value) })}
                       placeholder="e.g. Juan Dela Cruz"
                       style={{ width: '100%', padding: '8px 11px', borderRadius: 8, border: '1px solid #E5E7EB', fontSize: 13, background: '#FFFFFF', boxSizing: 'border-box' }}
                     />
@@ -1476,7 +1497,8 @@ export default function DeveloperPortal() {
                 <label style={{ fontSize: 12, fontWeight: 700, color: '#374151', display: 'block', marginBottom: 5 }}>Full Name *</label>
                 <input
                   value={adminForm.name}
-                  onChange={(e) => setAdminForm({ ...adminForm, name: e.target.value })}
+                  onKeyDown={blockDigitsKeyDown}
+                  onChange={(e) => setAdminForm({ ...adminForm, name: sanitizeNameInput(e.target.value) })}
                   placeholder="e.g. Juan Dela Cruz"
                   style={{ width: '100%', padding: '9px 12px', borderRadius: 8, border: '1px solid #E5E7EB', fontSize: 13, boxSizing: 'border-box' }}
                 />
@@ -1493,36 +1515,20 @@ export default function DeveloperPortal() {
                 />
               </div>
 
-              <div className="responsive-form-grid-2">
-                <div>
-                  <label style={{ fontSize: 12, fontWeight: 700, color: '#374151', display: 'block', marginBottom: 5 }}>Account Tier *</label>
-                  <select
-                    value={adminForm.role}
-                    onChange={(e) => setAdminForm({
-                      ...adminForm,
-                      role: e.target.value,
-                      jobTitle: e.target.value === 'Developer' ? 'System Provider / Developer' : 'Company Owner / Admin',
-                    })}
-                    style={{ width: '100%', padding: '9px 12px', borderRadius: 8, border: '1px solid #E5E7EB', fontSize: 13, background: '#FFFFFF', fontWeight: 600, boxSizing: 'border-box' }}
-                  >
-                    {DEVELOPER_ASSIGNABLE_ROLES.map((r) => (
-                      <option key={r} value={r}>{r === 'Company Admin' ? 'Company Owner / Admin' : 'System Developer'}</option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label style={{ fontSize: 12, fontWeight: 700, color: '#374151', display: 'block', marginBottom: 5 }}>Approval Status</label>
-                  <select
-                    value={adminForm.status}
-                    onChange={(e) => setAdminForm({ ...adminForm, status: e.target.value })}
-                    style={{ width: '100%', padding: '9px 12px', borderRadius: 8, border: '1px solid #E5E7EB', fontSize: 13, background: '#FFFFFF', boxSizing: 'border-box' }}
-                  >
-                    <option value="Active">Active (Approved)</option>
-                    <option value="Pending Approval">Pending Approval</option>
-                    <option value="Inactive">Inactive</option>
-                  </select>
-                </div>
+              <div style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                padding: '9px 12px',
+                borderRadius: 10,
+                background: '#EFF6FF',
+                border: '1px solid #BFDBFE',
+                fontSize: 12,
+              }}>
+                <span style={{ fontWeight: 700, color: '#1E3A8A' }}>Assigned Role</span>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontWeight: 800, color: '#1E5ADB' }}>
+                  <KeyRound size={12} /> {editingUserId && isDeveloper({ role: adminForm.role }) ? 'Developer' : 'Company Admin'}
+                </span>
               </div>
 
               {!isDeveloper({ role: adminForm.role }) && (

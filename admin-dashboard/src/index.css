@@ -1788,7 +1788,7 @@ body.dark-mode .user-menu-logout:hover { background: rgba(239,68,68,0.1) !import
 /* ─── Bottom Grid ─── */
 .bottom-grid {
   display: grid;
-  grid-template-columns: 1.2fr 1.5fr 1fr;
+  grid-template-columns: 1.5fr 1fr;
   gap: 20px;
 }
 

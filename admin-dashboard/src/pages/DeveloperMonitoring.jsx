@@ -408,7 +408,7 @@ export default function DeveloperMonitoring() {
               </div>
 
               <div>
-                <label style={{ fontSize: 12, fontWeight: 700, color: '#374151', display: 'block', marginBottom: 5 }}>Priority</label>
+                <label style={{ fontSize: 12, fontWeight: 700, color: '#374151', display: 'block', marginBottom: 5 }}>Notice Type</label>
                 <select
                   value={supportForm.priority}
                   onChange={(e) => setSupportForm({ ...supportForm, priority: e.target.value })}

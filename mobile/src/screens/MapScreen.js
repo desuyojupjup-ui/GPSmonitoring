@@ -486,7 +486,6 @@ export default function MapScreen({ navigation, route, user: propUser }) {
       const resolvedSite = resolveSiteDetails(matchedSiteDoc, cleanName, asgDoc, emp);
       const composedShift = resolveShift(asgDoc, emp);
       const asgDate = asgDoc?.assignDate || asgDoc?.assignedAt || new Date().toISOString().split('T')[0];
-      const priority = asgDoc?.priority || 'Medium';
       const status = asgDoc?.status || 'Active';
 
       const cardAsg = {
@@ -501,7 +500,6 @@ export default function MapScreen({ navigation, route, user: propUser }) {
         geofenceRadius: resolvedSite?.radius || 100,
         shift: composedShift,
         status: status,
-        priority: priority,
         assignDate: asgDate,
         isVirtualFromProfile: isVirtual,
       };
@@ -515,7 +513,6 @@ export default function MapScreen({ navigation, route, user: propUser }) {
         longitude: resolvedSite?.longitude,
         shift: composedShift,
         date: asgDate,
-        priority: priority,
         status: status,
         assignment: cardAsg,
         site: resolvedSite,

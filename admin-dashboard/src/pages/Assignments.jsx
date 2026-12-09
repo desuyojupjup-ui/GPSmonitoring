@@ -1,10 +1,12 @@
 import React, { useState, useCallback, useEffect, useRef } from 'react';
 import { useLocation } from 'react-router-dom';
-import { Search, Plus, Edit2, Trash2, X, ClipboardList, Clock, CheckCircle, XCircle, AlertTriangle, PieChart as PieIcon, BarChart3, Activity, Calendar, Sun, Moon, ShieldAlert, User, Building2, Flag, IdCard, Truck, MapPin } from 'lucide-react';
+import { Search, Plus, Edit2, Trash2, X, ClipboardList, Clock, CheckCircle, XCircle, AlertTriangle, PieChart as PieIcon, BarChart3, Activity, Calendar, Sun, Moon, ShieldAlert, User, Building2, IdCard, Truck, MapPin, ArrowRight } from 'lucide-react';
 import Swal from 'sweetalert2';
 import { db, collection, onSnapshot, addDoc, updateDoc, deleteDoc, doc, setDoc, query, getDocs } from '../firebase';
 import { showToast, showConfirmDelete } from '../utils/toast';
 import { useCompany, DEFAULT_COMPANY_ID } from '../utils/companyContext';
+import { isEmployeeOnline, observeEmployeeHeartbeats } from '../utils/statusUtils';
+import { sanitizeIntegerInput, blockLettersKeyDown } from '../utils/inputValidation';
 import { ResponsiveContainer, PieChart, Pie, Cell, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid } from 'recharts';
 
 const CustomPieTooltip = ({ active, payload }) => {
@@ -98,19 +100,41 @@ function useToast() {
 }
 
 const STATUS_STYLE = {
-  'Active':            { background: '#DBEAFE', color: '#1E40AF', dot: '#3B82F6' },
+  'Online':            { background: '#D1FAE5', color: '#065F46', dot: '#10B981' },
+  'Offline':           { background: '#F3F4F6', color: '#374151', dot: '#9CA3AF' },
+  'Active':            { background: '#D1FAE5', color: '#065F46', dot: '#10B981' },
   'Upcoming':          { background: '#FEF3C7', color: '#92400E', dot: '#F59E0B' },
-  'Completed':         { background: '#D1FAE5', color: '#065F46', dot: '#10B981' },
+  'Completed':         { background: '#DBEAFE', color: '#1E40AF', dot: '#3B82F6' },
   'Cancelled':         { background: '#FEE2E2', color: '#991B1B', dot: '#EF4444' },
   'Missed Shift':      { background: '#FEE2E2', color: '#B91C1C', dot: '#DC2626' },
-  'Missed Check-Out': { background: '#FEF3C7', color: '#B45309', dot: '#F59E0B' },
+  'Missed Check-Out':  { background: '#FEF3C7', color: '#B45309', dot: '#F59E0B' },
 };
 
-const PRIORITY_COLOR = {
-  'High': '#EF4444',
-  'Medium': '#F59E0B',
-  'Low': '#10B981'
-};
+export function buildRouteLegs(assignedSites = [], existingLegs = [], defaultMinutes = 30) {
+  const sitesList = Array.isArray(assignedSites) ? assignedSites.filter(Boolean) : [];
+  if (sitesList.length < 2) return [];
+  const prevMap = new Map();
+  if (Array.isArray(existingLegs)) {
+    existingLegs.forEach((leg) => {
+      if (leg?.fromSite && leg?.toSite) {
+        prevMap.set(`${leg.fromSite}|||${leg.toSite}`, Number(leg.estimatedMinutes));
+      }
+    });
+  }
+  const legs = [];
+  for (let i = 0; i < sitesList.length - 1; i++) {
+    const fromSite = sitesList[i];
+    const toSite = sitesList[i + 1];
+    const saved = prevMap.get(`${fromSite}|||${toSite}`);
+    legs.push({
+      legIndex: i,
+      fromSite,
+      toSite,
+      estimatedMinutes: Number.isFinite(saved) && saved >= 1 ? saved : Math.max(1, Number(defaultMinutes) || 30),
+    });
+  }
+  return legs;
+}
 
 export function parseTimeToHoursMinutes(timeStr) {
   if (!timeStr || typeof timeStr !== 'string') return null;
@@ -476,6 +500,53 @@ export function resolveAssignmentStatus(asg, attendanceList = [], now = new Date
   return 'Active';
 }
 
+export function resolveLiveAssignmentStatus(asg, attendanceList = [], employeesList = [], now = new Date()) {
+  if (!asg) return 'Offline';
+  const rawLower = (asg.status || '').toString().trim().toLowerCase();
+  const attInfo = getAssignmentAttendanceInfo(asg, attendanceList);
+
+  const sitesList = Array.isArray(asg.assignedSites) ? asg.assignedSites.filter(Boolean) : [];
+  const completedSitesList = Array.isArray(asg.completedSites) ? asg.completedSites.filter(Boolean) : [];
+  const allSitesDone = sitesList.length > 0 && completedSitesList.length >= sitesList.length;
+
+  if (rawLower === 'completed' || allSitesDone || (attInfo.hasCheckIn && attInfo.hasCheckOut)) {
+    return 'Completed';
+  }
+
+  if (isAssignmentUpcoming(asg, now)) {
+    return 'Upcoming';
+  }
+
+  const matchedEmp = Array.isArray(employeesList)
+    ? employeesList.find((e) => {
+        const asgId = String(asg.empId || asg.employeeId || '').trim().toLowerCase();
+        const asgEmail = String(asg.empEmail || asg.employeeEmail || '').trim().toLowerCase();
+        const asgName = String(asg.empName || asg.employeeName || '').trim().toLowerCase();
+        const eId = String(e.idNum || e.id || e.uid || '').trim().toLowerCase();
+        const eEmail = String(e.email || '').trim().toLowerCase();
+        const eName = String(e.name || '').trim().toLowerCase();
+        if (asgEmail && eEmail && asgEmail === eEmail) return true;
+        if (asgId && eId && asgId === eId) return true;
+        if (asgName && eName && asgName === eName) return true;
+        return false;
+      })
+    : null;
+
+  const empOnline = matchedEmp ? isEmployeeOnline(matchedEmp, now.getTime()) : false;
+
+  if (isAssignmentEnded(asg, now)) {
+    if (attInfo.hasCheckIn && !attInfo.hasCheckOut && empOnline) {
+      return 'Online';
+    }
+    return 'Offline';
+  }
+
+  if (empOnline || (attInfo.hasCheckIn && !attInfo.hasCheckOut)) {
+    return 'Online';
+  }
+  return 'Offline';
+}
+
 const EMPTY = {
   empName: '',
   empId: '',
@@ -490,9 +561,7 @@ const EMPTY = {
   geofenceRadius: 100,
   locationSyncInterval: 30,
   estimatedTravelTimeMinutes: 30,
-  travelGracePeriodMinutes: 15,
-  priority: 'Medium',
-  status: 'Active',
+  routeTravelTimes: [],
 };
 
 export function isFixedEmployeeAssignment(asg, employeesList = []) {
@@ -590,7 +659,9 @@ export default function Assignments() {
 
       const qEmp = query(collection(db, 'employees'));
       const unsubEmp = onSnapshot(qEmp, (snapshot) => {
-        setRawEmployees(snapshot.docs.map(d => ({ id: d.id, ...d.data() })));
+        const list = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
+        observeEmployeeHeartbeats(list);
+        setRawEmployees(list);
       });
 
       const qSites = query(collection(db, 'Sites'));
@@ -739,7 +810,8 @@ export default function Assignments() {
               return matchesAssignmentEmployee(asg, other);
             });
 
-            if (!hasOtherActiveAsg && (empId || empEmail || empName)) {
+            // Only clear assigned sites if employee has NOT remained clocked in without checking out
+            if (!hasOtherActiveAsg && (!attInfo.hasCheckIn || attInfo.hasCheckOut) && (empId || empEmail || empName)) {
               try {
                 const empSnap = await getDocs(collection(db, 'employees')).catch(() => null);
                 if (empSnap && !empSnap.empty) {
@@ -799,6 +871,23 @@ export default function Assignments() {
                 sourceCollection: 'ai_analysis'
               };
               await setDoc(doc(db, 'ai_analysis', alertId), anomalyDoc, { merge: true }).catch(() => {});
+              await setDoc(doc(db, 'notifications', alertId), {
+                id: alertId,
+                companyId: asg.companyId || DEFAULT_COMPANY_ID,
+                title: 'Schedule Exceeded: Missing Check-Out',
+                message: `${empName} exceeded their assigned shift (${shiftStr}) at ${siteName} without checking out.`,
+                type: 'Alert',
+                category: 'Schedule Exceeded',
+                employeeName: empName,
+                employeeId: empId,
+                employeeEmail: empEmail,
+                siteName,
+                status: 'Unread',
+                read: false,
+                persistent: true,
+                createdAt: Date.now(),
+                timestamp: new Date().toISOString(),
+              }, { merge: true }).catch(() => {});
               await setDoc(doc(db, 'ActivityLogs', alertId), {
                 ...anomalyDoc,
                 action: 'Anomaly Detected',
@@ -837,6 +926,23 @@ export default function Assignments() {
                 sourceCollection: 'ai_analysis'
               };
               await setDoc(doc(db, 'ai_analysis', alertId), anomalyDoc, { merge: true }).catch(() => {});
+              await setDoc(doc(db, 'notifications', alertId), {
+                id: alertId,
+                companyId: asg.companyId || DEFAULT_COMPANY_ID,
+                title: 'Schedule Exceeded: Missing Check-Out',
+                message: `${empName} exceeded their assigned shift (${shiftStr}) at ${siteName} without checking out.`,
+                type: 'Alert',
+                category: 'Schedule Exceeded',
+                employeeName: empName,
+                employeeId: empId,
+                employeeEmail: empEmail,
+                siteName,
+                status: 'Unread',
+                read: false,
+                persistent: true,
+                createdAt: Date.now(),
+                timestamp: new Date().toISOString(),
+              }, { merge: true }).catch(() => {});
               await setDoc(doc(db, 'ActivityLogs', alertId), {
                 ...anomalyDoc,
                 action: 'Anomaly Detected',
@@ -919,32 +1025,23 @@ export default function Assignments() {
 
   const totalAssignments = data.length || 1;
 
-  // Chart 1: Assignment Status Breakdown Donut Data (Dynamically resolved)
-  const activeCount     = data.filter(d => resolveAssignmentStatus(d, attendance) === 'Active').length;
-  const upcomingCount   = data.filter(d => resolveAssignmentStatus(d, attendance) === 'Upcoming').length;
-  const completedCount  = data.filter(d => resolveAssignmentStatus(d, attendance) === 'Completed').length;
-  const missedCount     = data.filter(d => resolveAssignmentStatus(d, attendance) === 'Missed Shift').length;
-  const missingOutCount = data.filter(d => resolveAssignmentStatus(d, attendance) === 'Missed Check-Out').length;
-  const cancelledCount  = data.filter(d => resolveAssignmentStatus(d, attendance) === 'Cancelled').length;
+  // Chart 1: Auto-Detected Assignment Status Breakdown (Online, Offline, Upcoming, Completed)
+  const onlineAsgCount    = data.filter(d => resolveLiveAssignmentStatus(d, attendance, employees) === 'Online').length;
+  const offlineAsgCount   = data.filter(d => resolveLiveAssignmentStatus(d, attendance, employees) === 'Offline').length;
+  const upcomingCount     = data.filter(d => resolveLiveAssignmentStatus(d, attendance, employees) === 'Upcoming').length;
+  const completedCount    = data.filter(d => resolveLiveAssignmentStatus(d, attendance, employees) === 'Completed').length;
 
   const asgStatusChartData = [
-    { name: 'Active', value: activeCount, color: '#3B82F6', pct: ((activeCount / totalAssignments) * 100).toFixed(0) },
+    { name: 'Online', value: onlineAsgCount, color: '#10B981', pct: ((onlineAsgCount / totalAssignments) * 100).toFixed(0) },
     { name: 'Upcoming', value: upcomingCount, color: '#F59E0B', pct: ((upcomingCount / totalAssignments) * 100).toFixed(0) },
-    { name: 'Completed', value: completedCount, color: '#10B981', pct: ((completedCount / totalAssignments) * 100).toFixed(0) },
-    ...(missedCount > 0 ? [{ name: 'Missed Shift', value: missedCount, color: '#DC2626', pct: ((missedCount / totalAssignments) * 100).toFixed(0) }] : []),
-    ...(missingOutCount > 0 ? [{ name: 'Missed Check-Out', value: missingOutCount, color: '#F59E0B', pct: ((missingOutCount / totalAssignments) * 100).toFixed(0) }] : []),
-    { name: 'Cancelled', value: cancelledCount, color: '#EF4444', pct: ((cancelledCount / totalAssignments) * 100).toFixed(0) },
+    { name: 'Completed', value: completedCount, color: '#3B82F6', pct: ((completedCount / totalAssignments) * 100).toFixed(0) },
+    { name: 'Offline', value: offlineAsgCount, color: '#9CA3AF', pct: ((offlineAsgCount / totalAssignments) * 100).toFixed(0) },
   ];
 
-  // Chart 2: Priority Level Breakdown Bar Data
-  const highPriorityCount   = data.filter(d => d.priority === 'High').length;
-  const medPriorityCount    = data.filter(d => d.priority === 'Medium' || !d.priority).length;
-  const lowPriorityCount    = data.filter(d => d.priority === 'Low').length;
-
-  const priorityChartData = [
-    { name: 'High', count: highPriorityCount, fill: '#EF4444' },
-    { name: 'Medium', count: medPriorityCount, fill: '#F59E0B' },
-    { name: 'Low', count: lowPriorityCount, fill: '#10B981' },
+  // Chart 2: Assignment Category Breakdown (Fixed Site vs Mobile Field)
+  const categoryChartData = [
+    { name: 'Fixed Site', count: fixedAssignmentsCount, fill: '#1E5ADB' },
+    { name: 'Mobile Field', count: mobileAssignmentsCount, fill: '#D97706' },
   ];
 
   // Chart 3: Shift Type Breakdown Donut Data (handles 12h AM/PM & 24h shift times accurately)
@@ -982,7 +1079,7 @@ export default function Assignments() {
       (d.empName || '').toLowerCase().includes(q) ||
       (d.site || '').toLowerCase().includes(q) ||
       (isFixedRow ? 'fixed site' : 'mobile field').includes(q) ||
-      (resolveAssignmentStatus(d, attendance) || '').toLowerCase().includes(q)
+      (resolveLiveAssignmentStatus(d, attendance, employees) || '').toLowerCase().includes(q)
     );
   });
 
@@ -1112,6 +1209,9 @@ export default function Assignments() {
     const existingWorkDays = Array.isArray(row.workDays) && row.workDays.length > 0
       ? row.workDays
       : ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'];
+    const existingLegs = Array.isArray(row.routeTravelTimes) && row.routeTravelTimes.length > 0
+      ? row.routeTravelTimes
+      : buildRouteLegs(sitesArray, [], Number(row.estimatedTravelTimeMinutes) || 30);
     setForm({
       ...EMPTY,
       ...row,
@@ -1125,7 +1225,7 @@ export default function Assignments() {
       geofenceRadius: Number(row.geofenceRadius) || (isFixedRow ? 20 : 100),
       locationSyncInterval: Number(row.locationSyncInterval) || 30,
       estimatedTravelTimeMinutes: Number(row.estimatedTravelTimeMinutes) || 30,
-      travelGracePeriodMinutes: Number(row.travelGracePeriodMinutes) || 15,
+      routeTravelTimes: isFixedRow ? [] : buildRouteLegs(sitesArray, existingLegs, Number(row.estimatedTravelTimeMinutes) || 30),
     });
     setEditId(row.id);
     setModal(true);
@@ -1233,6 +1333,7 @@ export default function Assignments() {
         empEmail: nextEmpEmail,
         assignedSites: nextSites,
         site: isNextFixed ? (nextSites[0] || '') : nextSites.join(', '),
+        routeTravelTimes: isNextFixed ? [] : buildRouteLegs(nextSites, prev.routeTravelTimes, prev.estimatedTravelTimeMinutes || 30),
         geofenceRadius: isNextFixed ? (siteRad || prev.geofenceRadius || 20) : (prev.geofenceRadius || 100),
         workDays: Array.isArray(prev.workDays) && prev.workDays.length > 0 ? prev.workDays : ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'],
       };
@@ -1261,6 +1362,7 @@ export default function Assignments() {
         empEmail: emp?.email || '',
         assignedSites: chosenSites,
         site: isFixedTarget ? (chosenSites[0] || '') : chosenSites.join(', '),
+        routeTravelTimes: isFixedTarget ? [] : buildRouteLegs(chosenSites, emp?.routeTravelTimes || prev.routeTravelTimes, prev.estimatedTravelTimeMinutes || 30),
         workDays: empWorkDays,
       };
     });
@@ -1321,17 +1423,39 @@ export default function Assignments() {
       .map(nameOrId => sites.find(s => (s.name || s.id) === nameOrId))
       .filter(Boolean);
 
+    const estimatedTravelTimeMinutes = Math.max(1, Number(form.estimatedTravelTimeMinutes) || 30);
+    const configuredRouteLegs = isFixedAssignment
+      ? []
+      : buildRouteLegs(assignedSitesList, form.routeTravelTimes, estimatedTravelTimeMinutes).map((leg) => {
+          const fromObj = matchedSites.find(s => (s.name || s.id) === leg.fromSite);
+          const toObj = matchedSites.find(s => (s.name || s.id) === leg.toSite);
+          return {
+            ...leg,
+            fromSiteId: fromObj?.id || '',
+            toSiteId: toObj?.id || '',
+            estimatedMinutes: Math.max(1, Number(leg.estimatedMinutes) || estimatedTravelTimeMinutes),
+          };
+        });
+
     const destinationSchedule = isFixedAssignment
       ? []
-      : matchedSites.map((s, idx) => ({
-          order: idx + 1,
-          siteId: s.id,
-          name: s.name || s.id,
-          address: s.address || s.location || '',
-          latitude: Number(s.latitude ?? s.lat ?? 0) || null,
-          longitude: Number(s.longitude ?? s.lng ?? 0) || null,
-          radius: Number(String(s.geofenceRadius ?? s.radius ?? geofenceRadius).replace(/[^0-9.]/g, '')) || geofenceRadius,
-        }));
+      : matchedSites.map((s, idx) => {
+          const prevSiteName = idx > 0 ? (matchedSites[idx - 1].name || matchedSites[idx - 1].id) : null;
+          const thisSiteName = s.name || s.id;
+          const matchedLeg = prevSiteName
+            ? configuredRouteLegs.find(l => l.fromSite === prevSiteName && l.toSite === thisSiteName)
+            : null;
+          return {
+            order: idx + 1,
+            siteId: s.id,
+            name: thisSiteName,
+            address: s.address || s.location || '',
+            latitude: Number(s.latitude ?? s.lat ?? 0) || null,
+            longitude: Number(s.longitude ?? s.lng ?? 0) || null,
+            radius: Number(String(s.geofenceRadius ?? s.radius ?? geofenceRadius).replace(/[^0-9.]/g, '')) || geofenceRadius,
+            estimatedTravelMinutes: matchedLeg ? matchedLeg.estimatedMinutes : estimatedTravelTimeMinutes,
+          };
+        });
 
     if (matchedSites.length > 0) {
       siteId = isFixedAssignment ? matchedSites[0].id : matchedSites.map(s => s.id).join(', ');
@@ -1371,42 +1495,31 @@ export default function Assignments() {
         : form.shift || form.shiftTime || '08:00 AM - 05:00 PM';
 
       const targetDateStr = form.assignDate || todayStr;
-      const estimatedTravelTimeMinutes = Math.max(5, Number(form.estimatedTravelTimeMinutes) || 30);
-      const travelGracePeriodMinutes = Math.max(0, Number(form.travelGracePeriodMinutes) || 15);
+      const travelGracePeriodMinutes = 0;
       const locationSyncInterval = Math.max(10, Number(form.locationSyncInterval) || 30);
 
-      // When editing an assignment to a new schedule/active state, clear stale completion flags so mobile does not stay stuck on "Shift Completed"
-      const requestedStatus = form.status || 'Active';
-      const isRescheduledActive = editId && requestedStatus !== 'Cancelled' && requestedStatus !== 'Completed';
-      const computedStatus = isRescheduledActive
-        ? resolveAssignmentStatus({
-            assignDate: targetDateStr,
-            scheduleDate: targetDateStr,
-            shiftStart: sStartFormatted,
-            shiftEnd: sEndFormatted,
-            shift: computedShift,
-            shiftTime: computedShift,
-            status: requestedStatus,
-            hasCheckIn: false,
-            hasCheckOut: false,
-          }, [])
-        : resolveAssignmentStatus({
-            assignDate: targetDateStr,
-            scheduleDate: targetDateStr,
-            shiftStart: sStartFormatted,
-            shiftEnd: sEndFormatted,
-            shift: computedShift,
-            shiftTime: computedShift,
-            status: requestedStatus,
-          }, attendance);
+      // Auto-detect status from schedule window (manual Assignment Status selector removed)
+      const isRescheduledActive = Boolean(editId);
+      const computedStatus = resolveAssignmentStatus({
+        assignDate: targetDateStr,
+        scheduleDate: targetDateStr,
+        shiftStart: sStartFormatted,
+        shiftEnd: sEndFormatted,
+        shift: computedShift,
+        shiftTime: computedShift,
+        status: 'Active',
+        hasCheckIn: false,
+        hasCheckOut: false,
+      }, []);
 
       const effectiveWorkDays = isFixedAssignment
         ? (Array.isArray(form.workDays) && form.workDays.length > 0 ? form.workDays : ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'])
         : [];
 
       const nowTs = Date.now();
+      const { priority: _removedPriority, travelGracePeriodMinutes: _removedGrace, ...cleanFormFields } = form;
       const finalForm = stampCompany({
-        ...form,
+        ...cleanFormFields,
         companyId: empToUpdate?.companyId || form.companyId || undefined,
         employeeId: empToUpdate?.idNum || empToUpdate?.id || empToUpdate?.uid || form.empId || '',
         employeeUid: empToUpdate?.uid || empToUpdate?.id || '',
@@ -1423,6 +1536,7 @@ export default function Assignments() {
         assignedSites: assignedSitesList,
         assignedDestinations: isFixedAssignment ? [] : assignedSitesList,
         destinationSchedule,
+        routeTravelTimes: configuredRouteLegs,
         siteAddress,
         address: siteAddress,
         latitude,
@@ -1430,7 +1544,7 @@ export default function Assignments() {
         geofenceRadius,
         locationSyncInterval,
         estimatedTravelTimeMinutes: isFixedAssignment ? null : estimatedTravelTimeMinutes,
-        travelGracePeriodMinutes: isFixedAssignment ? null : travelGracePeriodMinutes,
+        travelGracePeriodMinutes: 0,
         workDays: effectiveWorkDays,
         schedule: isFixedAssignment ? `${computedShift} (${effectiveWorkDays.join(', ')})` : computedShift,
         scheduleDate: targetDateStr,
@@ -1441,7 +1555,6 @@ export default function Assignments() {
         shiftEnd: sEndFormatted,
         shift: computedShift,
         shiftTime: computedShift,
-        priority: form.priority || 'Medium',
         status: computedStatus,
         ...(isRescheduledActive ? { hasCheckIn: false, hasCheckOut: false } : {}),
         assignmentVersion: nowTs,
@@ -1543,10 +1656,11 @@ export default function Assignments() {
               assignedSites: assignedSitesList,
               assignedDestinations: assignedSitesList,
               destinationSchedule,
+              routeTravelTimes: configuredRouteLegs,
               geofenceRadius,
               locationSyncInterval,
               estimatedTravelTimeMinutes,
-              travelGracePeriodMinutes,
+              travelGracePeriodMinutes: 0,
               shiftStart: form.shiftStart || '08:00',
               shiftEnd: form.shiftEnd || '17:00',
               shift: computedShift,
@@ -1691,7 +1805,7 @@ export default function Assignments() {
                       style={{ cursor: 'pointer', accentColor: '#1E5ADB', width: 15, height: 15 }}
                     />
                   </th>
-                  {['EMPLOYEE','CATEGORY','ASSIGNED SITE','SHIFT TIME','PRIORITY','STATUS','ASSIGNED ON','ACTIONS'].map(h => (
+                  {['EMPLOYEE','CATEGORY','ASSIGNED SITE','SHIFT TIME','STATUS','ASSIGNED ON','ACTIONS'].map(h => (
                     <th key={h} style={{ padding: '12px 16px', textAlign: 'left', color: '#6B7280', fontWeight: 700, fontSize: 10, letterSpacing: '0.05em', whiteSpace: 'nowrap' }}>{h}</th>
                   ))}
                 </tr>
@@ -1764,11 +1878,10 @@ export default function Assignments() {
                           </div>
                         )}
                       </td>
-                      <td style={{ padding: '12px 16px', fontWeight: 700, color: PRIORITY_COLOR[row.priority] || '#374151', whiteSpace: 'nowrap' }}>{row.priority}</td>
                       <td style={{ padding: '12px 16px', whiteSpace: 'nowrap' }}>
                         {(() => {
-                          const status = resolveAssignmentStatus(row, attendance);
-                          const style = STATUS_STYLE[status] || STATUS_STYLE.Active;
+                          const status = resolveLiveAssignmentStatus(row, attendance, employees);
+                          const style = STATUS_STYLE[status] || STATUS_STYLE.Offline;
                           return (
                             <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, background: style.background, color: style.color, padding: '4px 10px', borderRadius: 20, fontWeight: 600, fontSize: 11 }}>
                               <div style={{ width: 6, height: 6, borderRadius: '50%', background: style.dot }}></div>
@@ -1833,7 +1946,6 @@ export default function Assignments() {
                 {emptyRowsCount > 0 && Array.from({ length: emptyRowsCount }).map((_, idx) => (
                   <tr key={`empty-row-${idx}`} style={{ height: 38, borderBottom: '1px dashed #F8FAFC' }}>
                     <td style={{ padding: '8px 16px', color: '#E2E8F0', fontSize: 11, textAlign: 'center' }}>—</td>
-                    <td style={{ padding: '8px 16px', color: '#E2E8F0', fontSize: 11 }}>—</td>
                     <td style={{ padding: '8px 16px', color: '#E2E8F0', fontSize: 11 }}>—</td>
                     <td style={{ padding: '8px 16px', color: '#E2E8F0', fontSize: 11 }}>—</td>
                     <td style={{ padding: '8px 16px', color: '#E2E8F0', fontSize: 11 }}>—</td>
@@ -1929,7 +2041,7 @@ export default function Assignments() {
                 <div style={{ fontSize: 15, fontWeight: 800, color: '#0F172A', display: 'flex', alignItems: 'center', gap: 8 }}>
                   <ClipboardList size={18} color="#1E5ADB" /> Shift & Duty Analytics
                 </div>
-                <div style={{ fontSize: 11, color: '#64748B', marginTop: 2 }}>Schedule execution & priority insights</div>
+                <div style={{ fontSize: 11, color: '#64748B', marginTop: 2 }}>Schedule execution & deployment insights</div>
               </div>
               <span style={{ fontSize: 11, fontWeight: 700, background: '#EFF6FF', color: '#1E5ADB', padding: '4px 10px', borderRadius: 12 }}>
                 3 Charts
@@ -1993,36 +2105,36 @@ export default function Assignments() {
 
             <div style={{ height: 1, background: '#F1F5F9', margin: '14px 0' }} />
 
-            {/* CHART 2: Shift Priority Level Distribution (Bar Chart) */}
+            {/* CHART 2: Assignment Category Breakdown (Bar Chart) */}
             <div style={{ marginBottom: 16 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
                 <div style={{ fontSize: 12, fontWeight: 700, color: '#334155', display: 'flex', alignItems: 'center', gap: 6 }}>
-                  <BarChart3 size={14} color="#EF4444" /> 2. Priority Level Distribution
+                  <BarChart3 size={14} color="#1E5ADB" /> 2. Deployment Category
                 </div>
-                <span style={{ fontSize: 10, fontWeight: 600, color: '#EF4444' }}>Task Urgency</span>
+                <span style={{ fontSize: 10, fontWeight: 600, color: '#64748B' }}>Fixed vs Mobile</span>
               </div>
 
               <div style={{ width: '100%', height: 135 }}>
                 <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={priorityChartData} margin={{ top: 10, right: 10, left: -25, bottom: 0 }}>
+                  <BarChart data={categoryChartData} margin={{ top: 10, right: 10, left: -25, bottom: 0 }}>
                     <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#F1F5F9" />
                     <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fontSize: 9, fill: '#64748B', fontWeight: 600 }} />
                     <YAxis allowDecimals={false} axisLine={false} tickLine={false} tick={{ fontSize: 9, fill: '#94A3B8' }} />
                     <Tooltip content={<CustomBarTooltip />} cursor={{ fill: '#F8FAFC' }} />
-                    <Bar dataKey="count" radius={[5, 5, 0, 0]} barSize={24}>
-                      {priorityChartData.map((entry, index) => (
-                        <Cell key={`bar-cell-prio-${index}`} fill={entry.fill} />
+                    <Bar dataKey="count" radius={[5, 5, 0, 0]} barSize={28}>
+                      {categoryChartData.map((entry, index) => (
+                        <Cell key={`bar-cell-cat-${index}`} fill={entry.fill} />
                       ))}
                     </Bar>
                   </BarChart>
                 </ResponsiveContainer>
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 6, marginTop: 8 }}>
-                {priorityChartData.map(p => (
-                  <div key={p.name} style={{ background: '#F8FAFC', padding: '5px 8px', borderRadius: 6, textAlign: 'center', border: '1px solid #F1F5F9' }}>
-                    <div style={{ fontSize: 9, color: '#64748B', fontWeight: 600 }}>{p.name} Prio</div>
-                    <div style={{ fontSize: 12, fontWeight: 800, color: p.fill, marginTop: 1 }}>{p.count}</div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6, marginTop: 8 }}>
+                {categoryChartData.map(c => (
+                  <div key={c.name} style={{ background: '#F8FAFC', padding: '5px 8px', borderRadius: 6, textAlign: 'center', border: '1px solid #F1F5F9' }}>
+                    <div style={{ fontSize: 9, color: '#64748B', fontWeight: 600 }}>{c.name}</div>
+                    <div style={{ fontSize: 12, fontWeight: 800, color: c.fill, marginTop: 1 }}>{c.count}</div>
                   </div>
                 ))}
               </div>
@@ -2516,7 +2628,8 @@ export default function Assignments() {
                                       setForm(p => ({
                                         ...p,
                                         assignedSites: next,
-                                        site: next.join(', ')
+                                        site: next.join(', '),
+                                        routeTravelTimes: buildRouteLegs(next, p.routeTravelTimes, p.estimatedTravelTimeMinutes || 30),
                                       }));
                                     }}
                                     style={{ accentColor: '#D97706', width: 15, height: 15, cursor: 'pointer' }}
@@ -2547,7 +2660,8 @@ export default function Assignments() {
                                 setForm(p => ({
                                   ...p,
                                   assignedSites: allNames,
-                                  site: allNames.join(', ')
+                                  site: allNames.join(', '),
+                                  routeTravelTimes: buildRouteLegs(allNames, p.routeTravelTimes, p.estimatedTravelTimeMinutes || 30),
                                 }));
                               }}
                               style={{ fontSize: 11, fontWeight: 600, color: '#1E5ADB', background: 'none', border: 'none', cursor: 'pointer', textDecoration: 'underline' }}
@@ -2561,7 +2675,8 @@ export default function Assignments() {
                                 setForm(p => ({
                                   ...p,
                                   assignedSites: [],
-                                  site: ''
+                                  site: '',
+                                  routeTravelTimes: [],
                                 }));
                               }}
                               style={{ fontSize: 11, fontWeight: 600, color: '#64748B', background: 'none', border: 'none', cursor: 'pointer', textDecoration: 'underline' }}
@@ -2666,18 +2781,22 @@ export default function Assignments() {
                 </div>
               </div>
 
-              {/* Geofence Radius, Location Sync Interval & Off-Site Travel Time Settings */}
+              {/* Geofence Radius, Location Sync Interval & Per-Route Travel Time Settings */}
               <div className="responsive-form-grid-2" style={{ background: '#F8FAFC', borderRadius: 12, padding: 14, border: '1px solid #E2E8F0' }}>
                 <div>
                   <label style={{ fontSize: 11, fontWeight: 700, color: '#475569', display: 'block', marginBottom: 5 }}>
                     Geofence Radius (meters)
                   </label>
                   <input
-                    type="number"
-                    min={20}
-                    max={5000}
+                    type="text"
+                    inputMode="numeric"
                     value={form.geofenceRadius ?? 100}
-                    onChange={e => setForm(p => ({ ...p, geofenceRadius: Math.max(20, Number(e.target.value) || 20) }))}
+                    onKeyDown={blockLettersKeyDown}
+                    onChange={e => {
+                      const clean = sanitizeIntegerInput(e.target.value);
+                      setForm(p => ({ ...p, geofenceRadius: clean === '' ? '' : Number(clean) }));
+                    }}
+                    onBlur={() => setForm(p => ({ ...p, geofenceRadius: Math.max(20, Number(p.geofenceRadius) || 20) }))}
                     style={{ width: '100%', padding: '8px 12px', borderRadius: 10, border: '1.5px solid #E2E8F0', fontSize: 13, outline: 'none', background: '#FFFFFF', boxSizing: 'border-box', fontWeight: 600 }}
                   />
                 </div>
@@ -2696,80 +2815,91 @@ export default function Assignments() {
                     <option value={120}>Every 2 minutes</option>
                   </select>
                 </div>
-                {form.workType !== 'Fixed Site Employee' && (
-                  <>
-                    <div>
-                      <label style={{ fontSize: 11, fontWeight: 700, color: '#475569', display: 'block', marginBottom: 5 }}>
-                        Est. Travel Time Between Sites (min)
-                      </label>
-                      <input
-                        type="number"
-                        min={5}
-                        max={360}
-                        value={form.estimatedTravelTimeMinutes ?? 30}
-                        onChange={e => setForm(p => ({ ...p, estimatedTravelTimeMinutes: Math.max(5, Number(e.target.value) || 30) }))}
-                        style={{ width: '100%', padding: '8px 12px', borderRadius: 10, border: '1.5px solid #E2E8F0', fontSize: 13, outline: 'none', background: '#FFFFFF', boxSizing: 'border-box', fontWeight: 600 }}
-                      />
+
+                {form.workType !== 'Fixed Site Employee' && (() => {
+                  const legs = buildRouteLegs(form.assignedSites, form.routeTravelTimes, form.estimatedTravelTimeMinutes || 30);
+                  if (legs.length === 0) {
+                    return (
+                      <div style={{ gridColumn: '1 / -1' }}>
+                        <label style={{ fontSize: 11, fontWeight: 700, color: '#475569', display: 'block', marginBottom: 5 }}>
+                          Est. Travel Time (min)
+                        </label>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          value={form.estimatedTravelTimeMinutes ?? 30}
+                          onKeyDown={blockLettersKeyDown}
+                          onChange={e => {
+                            const clean = sanitizeIntegerInput(e.target.value);
+                            setForm(p => ({ ...p, estimatedTravelTimeMinutes: clean === '' ? '' : Number(clean) }));
+                          }}
+                          onBlur={() => setForm(p => ({ ...p, estimatedTravelTimeMinutes: Math.max(1, Number(p.estimatedTravelTimeMinutes) || 30) }))}
+                          style={{ width: '100%', padding: '8px 12px', borderRadius: 10, border: '1.5px solid #E2E8F0', fontSize: 13, outline: 'none', background: '#FFFFFF', boxSizing: 'border-box', fontWeight: 600 }}
+                        />
+                        <div style={{ fontSize: 10.5, color: '#64748B', marginTop: 4 }}>
+                          Select 2 or more sites above to configure individual travel times for each route leg.
+                        </div>
+                      </div>
+                    );
+                  }
+                  return (
+                    <div style={{ gridColumn: '1 / -1', marginTop: 4 }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                        <label style={{ fontSize: 11, fontWeight: 800, color: '#92400E', display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <Truck size={13} color="#D97706" /> Separate Travel Time Per Route (minutes)
+                        </label>
+                        <span style={{ fontSize: 10, fontWeight: 700, color: '#64748B' }}>
+                          {legs.length} route {legs.length === 1 ? 'leg' : 'legs'}
+                        </span>
+                      </div>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                        {legs.map((leg, idx) => (
+                          <div key={`${leg.fromSite}|||${leg.toSite}`} style={{ display: 'flex', alignItems: 'center', gap: 10, background: '#FFFFFF', padding: '8px 11px', borderRadius: 10, border: '1px solid #FDE68A' }}>
+                            <div style={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', fontSize: 12, fontWeight: 700, color: '#0F172A' }}>
+                              <span style={{ fontSize: 10, fontWeight: 800, background: '#FEF3C7', color: '#92400E', padding: '2px 6px', borderRadius: 6 }}>
+                                Route {idx + 1}
+                              </span>
+                              <span>{leg.fromSite}</span>
+                              <ArrowRight size={13} color="#D97706" />
+                              <span>{leg.toSite}</span>
+                            </div>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
+                              <input
+                                type="text"
+                                inputMode="numeric"
+                                value={leg.estimatedMinutes}
+                                onKeyDown={blockLettersKeyDown}
+                                onChange={e => {
+                                  const clean = sanitizeIntegerInput(e.target.value);
+                                  const mins = clean === '' ? '' : Number(clean);
+                                  setForm(p => {
+                                    const currentLegs = buildRouteLegs(p.assignedSites, p.routeTravelTimes, p.estimatedTravelTimeMinutes || 30);
+                                    const updatedLegs = currentLegs.map((item, i) => i === idx ? { ...item, estimatedMinutes: mins } : item);
+                                    return { ...p, routeTravelTimes: updatedLegs };
+                                  });
+                                }}
+                                onBlur={() => {
+                                  setForm(p => {
+                                    const currentLegs = buildRouteLegs(p.assignedSites, p.routeTravelTimes, p.estimatedTravelTimeMinutes || 30);
+                                    const updatedLegs = currentLegs.map((item, i) => i === idx ? { ...item, estimatedMinutes: Math.max(1, Number(item.estimatedMinutes) || 15) } : item);
+                                    return { ...p, routeTravelTimes: updatedLegs };
+                                  });
+                                }}
+                                style={{ width: 64, padding: '6px 8px', borderRadius: 8, border: '1.5px solid #E2E8F0', fontSize: 13, fontWeight: 700, textAlign: 'center', outline: 'none', color: '#0F172A' }}
+                              />
+                              <span style={{ fontSize: 11, fontWeight: 600, color: '#64748B' }}>min</span>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
                     </div>
-                    <div>
-                      <label style={{ fontSize: 11, fontWeight: 700, color: '#475569', display: 'block', marginBottom: 5 }}>
-                        Travel Grace Period (min)
-                      </label>
-                      <input
-                        type="number"
-                        min={0}
-                        max={120}
-                        value={form.travelGracePeriodMinutes ?? 15}
-                        onChange={e => setForm(p => ({ ...p, travelGracePeriodMinutes: Math.max(0, Number(e.target.value) || 0) }))}
-                        style={{ width: '100%', padding: '8px 12px', borderRadius: 10, border: '1.5px solid #E2E8F0', fontSize: 13, outline: 'none', background: '#FFFFFF', boxSizing: 'border-box', fontWeight: 600 }}
-                      />
-                    </div>
-                  </>
-                )}
+                  );
+                })()}
               </div>
 
-              {/* Priority & Status */}
-              <div className="responsive-form-grid-2">
-                <div>
-                  <label style={{ fontSize: 11, fontWeight: 700, color: '#475569', display: 'block', marginBottom: 6 }}>
-                    Priority Level
-                  </label>
-                  <div style={{ position: 'relative' }}>
-                    <Flag size={15} color="#94A3B8" style={{ position: 'absolute', left: 12, top: 12 }} />
-                    <select
-                      value={form.priority}
-                      onChange={e => setForm(p => ({ ...p, priority: e.target.value }))}
-                      style={{
-                        width: '100%', padding: '10px 14px 10px 38px', borderRadius: 12,
-                        border: '1.5px solid #E2E8F0', fontSize: 13, outline: 'none',
-                        background: '#FFFFFF', boxSizing: 'border-box', color: '#0F172A', fontWeight: 600, cursor: 'pointer'
-                      }}
-                    >
-                      {['High', 'Medium', 'Low'].map(p => (
-                        <option key={p} value={p}>{p} Priority</option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-                <div>
-                  <label style={{ fontSize: 11, fontWeight: 700, color: '#475569', display: 'block', marginBottom: 6 }}>
-                    Assignment Status
-                  </label>
-                  <select
-                    value={form.status || 'Active'}
-                    onChange={e => setForm(p => ({ ...p, status: e.target.value }))}
-                    style={{
-                      width: '100%', padding: '10px 14px', borderRadius: 12,
-                      border: '1.5px solid #E2E8F0', fontSize: 13, outline: 'none',
-                      background: '#FFFFFF', boxSizing: 'border-box', color: '#0F172A', fontWeight: 600, cursor: 'pointer'
-                    }}
-                  >
-                    <option value="Active">Active</option>
-                    <option value="Upcoming">Upcoming</option>
-                    <option value="Completed">Completed</option>
-                    <option value="Cancelled">Cancelled</option>
-                  </select>
-                </div>
+              {/* Automatic Status Detection Info */}
+              <div style={{ background: '#EFF6FF', borderRadius: 10, padding: '9px 12px', border: '1px solid #BFDBFE', fontSize: 11.5, color: '#1E40AF', fontWeight: 600 }}>
+                Assignment status is detected automatically (<strong>Online</strong>, <strong>Offline</strong>, <strong>Upcoming</strong>, or <strong>Completed</strong>) based on live schedule and attendance activity.
               </div>
 
             </div>

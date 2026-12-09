@@ -3,6 +3,7 @@ import { useLocation } from 'react-router-dom';
 import { Download, FileText, Calendar, Users, MapPin, CheckCircle, Search, Filter, ChevronDown, Clock, XCircle, StopCircle, RefreshCw, Trash2, Activity, ShieldCheck, TrendingUp, UserCheck, Smile, Award, AlertTriangle } from 'lucide-react';
 import { db, collection, onSnapshot, query, limit, deleteDoc, doc } from '../firebase';
 import { isAssignmentEnded } from './Assignments';
+import { hasActiveSiteAssignment, hasActiveShiftSchedule } from '../utils/statusUtils';
 import { showToast, showConfirmDelete } from '../utils/toast';
 import { useCompany } from '../utils/companyContext';
 import { ResponsiveContainer, PieChart, Pie, Cell, AreaChart, Area, XAxis, YAxis, Tooltip, CartesianGrid } from 'recharts';
@@ -293,6 +294,71 @@ export function shouldAddSyntheticEmployeeAttendance(emp, existingRecords = [], 
   return !alreadyHasRecordToday;
 }
 
+export function getRecordDateObj(rec) {
+  if (!rec) return null;
+  const raw = rec._raw || rec;
+  const ms = getAttendanceTimestampMs(
+    raw.timeIn || raw.checkIn || raw.check_in || raw.date || rec.check_in_date || raw.createdAt
+  );
+  if (ms > 0) return new Date(ms);
+  if (typeof rec.check_in_date === 'string' && rec.check_in_date.trim()) {
+    const parsed = new Date(rec.check_in_date.trim());
+    if (!isNaN(parsed.getTime())) return parsed;
+  }
+  return null;
+}
+
+export function matchesAttendanceDateFilter(rec, dateFilter = 'today', specificMonth = '', now = new Date()) {
+  if (!rec) return false;
+  if (dateFilter === 'all') return true;
+  const dt = getRecordDateObj(rec);
+  if (!dt) return false;
+
+  const y = dt.getFullYear();
+  const m = dt.getMonth();
+  const d = dt.getDate();
+
+  if (dateFilter === 'today') {
+    return y === now.getFullYear() && m === now.getMonth() && d === now.getDate();
+  }
+  if (dateFilter === 'yesterday') {
+    const yest = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+    return y === yest.getFullYear() && m === yest.getMonth() && d === yest.getDate();
+  }
+  if (dateFilter === 'this_month') {
+    return y === now.getFullYear() && m === now.getMonth();
+  }
+  if (dateFilter === 'specific_month') {
+    if (!specificMonth || !/^\d{4}-\d{2}$/.test(specificMonth)) return true;
+    const [sy, sm] = specificMonth.split('-').map(Number);
+    return y === sy && (m + 1) === sm;
+  }
+  return true;
+}
+
+export function matchesAttendanceStatusFilter(rec, statusFilter = 'all') {
+  if (!rec || statusFilter === 'all') return true;
+  const st = String(rec.status || '').trim().toLowerCase();
+  const hasOut = Boolean(rec.check_out && rec.check_out !== '—');
+
+  if (statusFilter === 'present') {
+    return ['on site', 'checked in', 'on duty', 'completed', 'late checkout', 'present', 'missed check-out', 'late'].includes(st);
+  }
+  if (statusFilter === 'late') {
+    return st === 'late' || Boolean(rec.isLateCheckIn);
+  }
+  if (statusFilter === 'absent') {
+    return ['absent', 'missed shift', 'missed'].includes(st);
+  }
+  if (statusFilter === 'onsite') {
+    return ['on site', 'checked in', 'on duty'].includes(st) && !hasOut;
+  }
+  if (statusFilter === 'checkedout') {
+    return ['completed', 'late checkout'].includes(st) || hasOut;
+  }
+  return true;
+}
+
 export default function Attendance() {
   const { matchesCompany } = useCompany();
   const [rawAttendance, setRawAttendance] = useState([]);
@@ -301,6 +367,12 @@ export default function Attendance() {
   const [rawSites, setRawSites] = useState([]);
   const [logs, setLogs] = useState([]);
   const [search, setSearch] = useState('');
+  const [dateFilter, setDateFilter] = useState('today'); // 'today' | 'yesterday' | 'this_month' | 'specific_month' | 'all'
+  const [specificMonth, setSpecificMonth] = useState(() => {
+    const n = new Date();
+    return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}`;
+  });
+  const [statusFilter, setStatusFilter] = useState('all'); // 'all' | 'present' | 'late' | 'absent' | 'onsite' | 'checkedout'
   const [loading, setLoading] = useState(true);
 
   const attendance = React.useMemo(() => rawAttendance.filter(a => matchesCompany(a._raw || a)), [rawAttendance, matchesCompany]);
@@ -576,7 +648,7 @@ export default function Attendance() {
       duration:      raw.duration || (isMissed ? '0m' : getDuration(raw.timeIn || raw.checkIn || raw.check_in, raw.timeOut || raw.checkOut || raw.check_out)) || '—',
       scheduledEnd:  raw.scheduledEnd || null,
       status:        raw.status || (isLateCheckOut ? 'Late Checkout' : 'On Site'),
-      verification:  raw.verification || (isMissed ? 'No Show' : (raw.inFence === false ? 'GPS Geofence' : 'Verified')),
+      verification:  raw.verification || (isMissed ? 'No Show' : (raw.inFence === false ? 'GPS Geofence' : 'GPS Check-In')),
       siteVisits:    Array.isArray(raw.siteVisits) ? raw.siteVisits : [],
       visitedSites:  Array.isArray(raw.visitedSites) ? raw.visitedSites : [],
       completedSites: Array.isArray(raw.completedSites) ? raw.completedSites : [],
@@ -650,13 +722,31 @@ export default function Attendance() {
         const hasIn = a.check_in && a.check_in !== '—' && !String(a.check_in).startsWith('Missed');
         const hasOut = a.check_out && a.check_out !== '—';
         if (st === 'missed shift' && hasIn && !hasOut) {
-          return { ...a, status: 'Missed Check-Out', verification: a.verification === 'No Show' ? 'Verified' : a.verification };
+          return { ...a, status: 'Missed Check-Out', verification: a.verification === 'No Show' ? 'GPS Check-In' : a.verification };
         }
         if (hasIn && !hasOut && ['on site', 'checked in', 'on duty', 'present', 'missed check-out'].includes(st)) {
           const asg = assignments.find(x => x && (x.id === a.assignmentId));
           let ended = false;
           try { ended = asg ? isAssignmentEnded(asg, nowTs) : false; } catch (_) {}
           if (ended || st === 'missed check-out') return { ...a, status: 'Missed Check-Out' };
+        }
+        // Requirement 4: Never display 'Verified' for an employee who has NOT completed Face ID registration
+        if (a.verification === 'Verified') {
+          const rawRec = a._raw || {};
+          const rEmail = String(rawRec.email || rawRec.employeeEmail || '').trim().toLowerCase();
+          const rEmpId = String(rawRec.employeeId || rawRec.employee_id || rawRec.empId || '').trim().toLowerCase();
+          const rName = String(a.employee_name || '').trim().toLowerCase();
+          const matchedEmp = employees.find(e => {
+            if (!e) return false;
+            const eEmail = String(e.email || '').trim().toLowerCase();
+            const eIds = [e.id, e.idNum, e.uid].filter(Boolean).map(v => String(v).trim().toLowerCase());
+            const eName = String(e.name || '').trim().toLowerCase();
+            return (rEmail && eEmail && rEmail === eEmail) || (rEmpId && eIds.includes(rEmpId)) || (rName && eName && rName === eName);
+          });
+          const empHasFace = Boolean(matchedEmp?.faceRegistered && (matchedEmp?.faceReferencePhoto || matchedEmp?.faceReferenceSignature?.version === 2));
+          if (matchedEmp && !empHasFace) {
+            return { ...a, verification: rawRec.inFence === false ? 'GPS Geofence' : 'GPS Check-In' };
+          }
         }
         return a;
       });
@@ -742,12 +832,14 @@ export default function Attendance() {
       }
     });
 
-    // 2. Include active employees currently On Duty / On Site / In Transit ONLY if they have NO real attendance record today
+    // 2. Include active employees currently On Duty / On Site / In Transit ONLY if they are scheduled for duty today AND have NO real attendance record today
     employees.forEach(emp => {
-      if (shouldAddSyntheticEmployeeAttendance(emp, list, now)) {
+      const hasDutyToday = hasActiveSiteAssignment(emp, assignments, sites) && hasActiveShiftSchedule(emp, assignments);
+      if (hasDutyToday && shouldAddSyntheticEmployeeAttendance(emp, list, now)) {
         const autoEmpId = `emp_auto_att_${emp.id}`;
         if (!existingKeys.has(autoEmpId)) {
           existingKeys.add(autoEmpId);
+          const empHasFace = Boolean(emp.faceRegistered && (emp.faceReferencePhoto || emp.faceReferenceSignature?.version === 2));
           list.push({
             ...normalizeRecord({
               id: autoEmpId,
@@ -759,7 +851,7 @@ export default function Attendance() {
               check_out: '—',
               duration: 'On Site',
               status: emp.status === 'On Duty' ? 'Checked In' : emp.status,
-              verification: emp.geofenceStatus === 'Outside Assigned Site' ? 'GPS Geofence' : 'Verified'
+              verification: emp.geofenceStatus === 'Outside Assigned Site' ? 'GPS Geofence' : (empHasFace ? 'Verified' : 'GPS Check-In')
             }),
             isSyntheticEmployeeRow: true,
           });
@@ -768,12 +860,24 @@ export default function Attendance() {
     });
 
     return deduplicateAttendanceRecords(list);
-  }, [attendance, assignments, employees]);
+  }, [attendance, assignments, employees, sites]);
 
-  const filteredAtt = combinedAttendance.filter(a =>
-    (a.employee_name || '').toLowerCase().includes(search.toLowerCase()) ||
-    (a.site_name || '').toLowerCase().includes(search.toLowerCase())
-  );
+  // Requirement 8: Filter attendance records by selected Date Category (Today, Yesterday, This Month, Specific Month)
+  const dateFilteredAttendance = React.useMemo(() => {
+    const now = new Date();
+    return combinedAttendance.filter(a => matchesAttendanceDateFilter(a, dateFilter, specificMonth, now));
+  }, [combinedAttendance, dateFilter, specificMonth]);
+
+  // Requirement 11: Filter table rows by clicked Status Card/Pill + Search query
+  const filteredAtt = dateFilteredAttendance.filter(a => {
+    if (!matchesAttendanceStatusFilter(a, statusFilter)) return false;
+    const q = search.toLowerCase();
+    return (
+      (a.employee_name || '').toLowerCase().includes(q) ||
+      (a.site_name || '').toLowerCase().includes(q) ||
+      (a.status || '').toLowerCase().includes(q)
+    );
+  });
 
   // Pagination metrics
   const totalItems = filteredAtt.length;
@@ -865,32 +969,106 @@ export default function Attendance() {
     }
   };
 
-  const presentCount = combinedAttendance.filter(a => ['on site', 'checked in', 'on duty', 'completed', 'late checkout', 'present', 'missed check-out'].includes((a.status || '').toLowerCase())).length;
-  const lateCount = combinedAttendance.filter(a => (a.status || '').toLowerCase() === 'late' || a.isLateCheckIn).length;
-  const absentCount = combinedAttendance.filter(a => ['absent', 'missed shift', 'missed'].includes((a.status || '').toLowerCase())).length + employees.filter(e => (e.status || '').toLowerCase() === 'absent').length;
-  const onSiteCount = combinedAttendance.filter(a => ['on site', 'checked in'].includes((a.status || '').toLowerCase())).length;
-  const checkedOutCount = combinedAttendance.filter(a => ['completed', 'late checkout'].includes((a.status || '').toLowerCase())).length;
+  // Requirement 11: Accurate metrics scoped strictly to the selected date range & active duty schedules
+  const presentCount = dateFilteredAttendance.filter(a => matchesAttendanceStatusFilter(a, 'present')).length;
+  const lateCount = dateFilteredAttendance.filter(a => matchesAttendanceStatusFilter(a, 'late')).length;
+  const absentCount = dateFilteredAttendance.filter(a => matchesAttendanceStatusFilter(a, 'absent')).length;
+  const onSiteCount = dateFilteredAttendance.filter(a => {
+    if (!matchesAttendanceStatusFilter(a, 'onsite')) return false;
+    // On 'Today', confirm employee is actually scheduled/on duty rather than a stale orphan record
+    if (dateFilter === 'today') {
+      const rawRec = a._raw || {};
+      const rEmail = String(rawRec.email || rawRec.employeeEmail || '').trim().toLowerCase();
+      const rEmpId = String(rawRec.employeeId || rawRec.employee_id || rawRec.empId || '').trim().toLowerCase();
+      const rName = String(a.employee_name || '').trim().toLowerCase();
+      const matchedEmp = employees.find(e => {
+        if (!e) return false;
+        const eEmail = String(e.email || '').trim().toLowerCase();
+        const eIds = [e.id, e.idNum, e.uid].filter(Boolean).map(v => String(v).trim().toLowerCase());
+        const eName = String(e.name || '').trim().toLowerCase();
+        return (rEmail && eEmail && rEmail === eEmail) || (rEmpId && eIds.includes(rEmpId)) || (rName && eName && rName === eName);
+      });
+      if (matchedEmp && !hasActiveSiteAssignment(matchedEmp, assignments, sites) && !hasActiveShiftSchedule(matchedEmp, assignments)) {
+        return false;
+      }
+    }
+    return true;
+  }).length;
+  const checkedOutCount = dateFilteredAttendance.filter(a => matchesAttendanceStatusFilter(a, 'checkedout')).length;
 
   const SUMMARY_METRICS = [
-    { title: 'Present', value: presentCount, trend: '+0%', isUp: true, color: '#10B981', bg: '#D1FAE5', icon: <CheckCircle size={20}/> },
-    { title: 'Late', value: lateCount, trend: '0%', isUp: false, color: '#F59E0B', bg: '#FEF3C7', icon: <Clock size={20}/> },
-    { title: 'Absent', value: absentCount, trend: absentCount > 0 ? `${absentCount} Missed` : '0%', isUp: absentCount > 0 ? false : null, color: '#EF4444', bg: '#FEE2E2', icon: <XCircle size={20}/> },
-    { title: 'On Site', value: onSiteCount, trend: '+0%', isUp: true, color: '#3B82F6', bg: '#DBEAFE', icon: <MapPin size={20}/> },
-    { title: 'Checked Out', value: checkedOutCount, trend: '+0%', isUp: true, color: '#64748B', bg: '#F1F5F9', icon: <StopCircle size={20}/> },
+    { key: 'present', title: 'Present', value: presentCount, color: '#10B981', bg: '#D1FAE5', icon: <CheckCircle size={20}/> },
+    { key: 'late', title: 'Late', value: lateCount, color: '#F59E0B', bg: '#FEF3C7', icon: <Clock size={20}/> },
+    { key: 'absent', title: 'Absent', value: absentCount, color: '#EF4444', bg: '#FEE2E2', icon: <XCircle size={20}/> },
+    { key: 'onsite', title: 'On Site', value: onSiteCount, color: '#3B82F6', bg: '#DBEAFE', icon: <MapPin size={20}/> },
+    { key: 'checkedout', title: 'Checked Out', value: checkedOutCount, color: '#64748B', bg: '#F1F5F9', icon: <StopCircle size={20}/> },
   ];
 
-  const totalEvaluated = presentCount + absentCount + lateCount;
-  const attendedComplianceScore = presentCount + (lateCount * 0.85);
+  const totalEvaluated = presentCount + absentCount;
   const presentRate = totalEvaluated > 0
-    ? Math.min(100, Math.round((attendedComplianceScore / totalEvaluated) * 100))
-    : (employees.length ? 100 : 0);
+    ? Math.min(100, Math.round((presentCount / totalEvaluated) * 100))
+    : 0;
+
+  const activeDateLabel =
+    dateFilter === 'today' ? 'Today' :
+    dateFilter === 'yesterday' ? 'Yesterday' :
+    dateFilter === 'this_month' ? 'This Month' :
+    dateFilter === 'specific_month' ? `Month: ${specificMonth}` : 'All Dates';
 
   return (
     <div className="responsive-page" style={{ padding: 24, display: 'flex', flexDirection: 'column', gap: 24, background: '#F8FAFC', minHeight: '100vh' }}>
-      <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 12, flexWrap: 'wrap' }}>
-        <button style={{ display: 'flex', alignItems: 'center', gap: 8, background: 'white', border: '1px solid #E2E8F0', padding: '10px 16px', borderRadius: 8, color: '#475569', fontWeight: 600, fontSize: 13, cursor: 'pointer' }}>
-          <Calendar size={16} color="#64748B" /> Today <ChevronDown size={14} />
-        </button>
+      {/* Requirement 8: Date Category Filter Bar (Today, Yesterday, This Month, Specific Month) */}
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', background: 'white', padding: '6px 8px', borderRadius: 12, border: '1px solid #E2E8F0', boxShadow: '0 1px 4px rgba(0,0,0,0.04)' }}>
+          <Calendar size={16} color="#4F46E5" style={{ marginLeft: 4 }} />
+          {[
+            { id: 'today', label: 'Today' },
+            { id: 'yesterday', label: 'Yesterday' },
+            { id: 'this_month', label: 'This Month' },
+            { id: 'specific_month', label: 'Specific Month' },
+          ].map(opt => {
+            const active = dateFilter === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => { setDateFilter(opt.id); setPage(1); }}
+                style={{
+                  padding: '7px 13px',
+                  borderRadius: 8,
+                  border: 'none',
+                  background: active ? '#4F46E5' : 'transparent',
+                  color: active ? '#FFFFFF' : '#475569',
+                  fontWeight: 700,
+                  fontSize: 12.5,
+                  cursor: 'pointer',
+                  transition: 'all 0.15s ease',
+                }}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+          {dateFilter === 'specific_month' && (
+            <input
+              type="month"
+              value={specificMonth}
+              onChange={(e) => { setSpecificMonth(e.target.value); setPage(1); }}
+              style={{
+                padding: '6px 10px',
+                borderRadius: 8,
+                border: '1.5px solid #C7D2FE',
+                background: '#EEF2FF',
+                color: '#1E1B4B',
+                fontSize: 12.5,
+                fontWeight: 700,
+                outline: 'none',
+                cursor: 'pointer',
+              }}
+            />
+          )}
+        </div>
+
         <button
           onClick={handleRefresh}
           style={{ display: 'flex', alignItems: 'center', gap: 8, background: '#4F46E5', border: 'none', padding: '10px 16px', borderRadius: 8, color: 'white', fontWeight: 600, fontSize: 13, cursor: 'pointer', opacity: syncing ? 0.8 : 1 }}
@@ -899,16 +1077,47 @@ export default function Attendance() {
         </button>
       </div>
 
+      {/* Requirement 11: Clickable Status KPI Filter Cards (Present, Late, Absent, On Site, Checked Out) */}
       <div className="responsive-kpi-5" style={{ gap: 16 }}>
-        {SUMMARY_METRICS.map((m, i) => (
-          <div key={i} style={{ background: 'white', padding: '16px 20px', borderRadius: 14, boxShadow: '0 2px 8px rgba(0,0,0,0.06)', border: '1px solid #F1F5F9', display: 'flex', alignItems: 'center', gap: 16 }}>
-            <div style={{ width: 52, height: 52, borderRadius: 14, background: m.bg, color: m.color, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>{m.icon}</div>
-            <div>
-              <div style={{ fontSize: 12, color: '#64748B', fontWeight: 600, marginBottom: 2 }}>{m.title}</div>
-              <div style={{ fontSize: 22, fontWeight: 800, color: '#0F172A', lineHeight: 1.2 }}>{m.value}</div>
-            </div>
-          </div>
-        ))}
+        {SUMMARY_METRICS.map((m) => {
+          const isActive = statusFilter === m.key;
+          return (
+            <button
+              key={m.key}
+              type="button"
+              onClick={() => {
+                setStatusFilter(prev => prev === m.key ? 'all' : m.key);
+                setPage(1);
+              }}
+              style={{
+                background: isActive ? `${m.bg}55` : 'white',
+                padding: '16px 20px',
+                borderRadius: 14,
+                boxShadow: isActive ? `0 4px 14px ${m.color}30` : '0 2px 8px rgba(0,0,0,0.06)',
+                border: isActive ? `2px solid ${m.color}` : '1.5px solid #F1F5F9',
+                display: 'flex',
+                alignItems: 'center',
+                gap: 16,
+                cursor: 'pointer',
+                textAlign: 'left',
+                transition: 'all 0.15s ease',
+              }}
+            >
+              <div style={{ width: 52, height: 52, borderRadius: 14, background: m.bg, color: m.color, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>{m.icon}</div>
+              <div style={{ flex: 1 }}>
+                <div style={{ fontSize: 12, color: '#64748B', fontWeight: 600, marginBottom: 2, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                  <span>{m.title}</span>
+                  {isActive && (
+                    <span style={{ fontSize: 9.5, fontWeight: 800, background: m.color, color: '#FFFFFF', padding: '1px 6px', borderRadius: 10 }}>
+                      Active
+                    </span>
+                  )}
+                </div>
+                <div style={{ fontSize: 22, fontWeight: 800, color: '#0F172A', lineHeight: 1.2 }}>{m.value}</div>
+              </div>
+            </button>
+          );
+        })}
       </div>
 
       {/* ── Main Workspace Grid: Datatable on Left, 3 Charts Sidebar on Right ── */}
@@ -917,39 +1126,90 @@ export default function Attendance() {
         {/* Attendance Records Datatable (Left Column) */}
         <div style={{ background: 'white', padding: 0, borderRadius: 20, boxShadow: '0 4px 20px rgba(0,0,0,0.03)', border: '1px solid #F1F5F9', overflow: 'hidden', display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
           <div>
-            <div style={{ padding: '20px 24px', borderBottom: '1px solid #F1F5F9', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
-              <div>
-                <h3 style={{ fontSize: 16, fontWeight: 800, color: '#0F172A', margin: 0 }}>Attendance Records</h3>
-                <div style={{ fontSize: 11, color: '#64748B', marginTop: 2 }}>Real-time check-in, check-out & verification telemetry</div>
+            <div style={{ padding: '18px 24px', borderBottom: '1px solid #F1F5F9', display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
+                <div>
+                  <h3 style={{ fontSize: 16, fontWeight: 800, color: '#0F172A', margin: 0 }}>
+                    Attendance Records <span style={{ fontSize: 12, fontWeight: 700, color: '#4F46E5', marginLeft: 6 }}>({activeDateLabel})</span>
+                  </h3>
+                  <div style={{ fontSize: 11, color: '#64748B', marginTop: 2 }}>Real-time check-in, check-out & verification telemetry</div>
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+                  {selectedIds.length > 0 && (
+                    <button
+                      onClick={handleBulkDelete}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 6,
+                        background: '#DC2626',
+                        color: 'white',
+                        border: 'none',
+                        borderRadius: 8,
+                        padding: '7px 14px',
+                        fontWeight: 700,
+                        fontSize: 12,
+                        cursor: 'pointer',
+                        boxShadow: '0 2px 8px rgba(220, 38, 38, 0.25)',
+                        transition: 'all 0.15s ease'
+                      }}
+                    >
+                      <Trash2 size={14} /> Delete Selected ({selectedIds.length})
+                    </button>
+                  )}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, border: '1px solid #E2E8F0', borderRadius: 10, padding: '7px 14px', background: '#F8FAFC' }}>
+                    <Search size={14} color="#94A3B8" />
+                    <input placeholder="Search attendance..." value={search} onChange={e => { setSearch(e.target.value); setPage(1); }} style={{ border: 'none', background: 'transparent', outline: 'none', fontSize: 13, color: '#0F172A', fontWeight: 500 }} />
+                  </div>
+                </div>
               </div>
 
-              <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                {selectedIds.length > 0 && (
-                  <button
-                    onClick={handleBulkDelete}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 6,
-                      background: '#DC2626',
-                      color: 'white',
-                      border: 'none',
-                      borderRadius: 8,
-                      padding: '7px 14px',
-                      fontWeight: 700,
-                      fontSize: 12,
-                      cursor: 'pointer',
-                      boxShadow: '0 2px 8px rgba(220, 38, 38, 0.25)',
-                      transition: 'all 0.15s ease'
-                    }}
-                  >
-                    <Trash2 size={14} /> Delete Selected ({selectedIds.length})
-                  </button>
-                )}
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8, border: '1px solid #E2E8F0', borderRadius: 10, padding: '7px 14px', background: '#F8FAFC' }}>
-                  <Search size={14} color="#94A3B8" />
-                  <input placeholder="Search attendance..." value={search} onChange={e => setSearch(e.target.value)} style={{ border: 'none', background: 'transparent', outline: 'none', fontSize: 13, color: '#0F172A', fontWeight: 500 }} />
-                </div>
+              {/* Clickable Status Filter Buttons */}
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                {[
+                  { id: 'all', label: 'All', count: dateFilteredAttendance.length, color: '#1E5ADB' },
+                  { id: 'present', label: 'Present', count: presentCount, color: '#10B981' },
+                  { id: 'late', label: 'Late', count: lateCount, color: '#F59E0B' },
+                  { id: 'absent', label: 'Absent', count: absentCount, color: '#EF4444' },
+                  { id: 'onsite', label: 'On Site', count: onSiteCount, color: '#3B82F6' },
+                  { id: 'checkedout', label: 'Checked Out', count: checkedOutCount, color: '#64748B' },
+                ].map(pill => {
+                  const active = statusFilter === pill.id;
+                  return (
+                    <button
+                      key={pill.id}
+                      type="button"
+                      onClick={() => { setStatusFilter(pill.id); setPage(1); }}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 6,
+                        padding: '5px 11px',
+                        borderRadius: 20,
+                        border: active ? `1.5px solid ${pill.color}` : '1px solid #E2E8F0',
+                        background: active ? pill.color : '#FFFFFF',
+                        color: active ? '#FFFFFF' : '#475569',
+                        fontSize: 12,
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                        transition: 'all 0.15s ease',
+                      }}
+                    >
+                      <span>{pill.label}</span>
+                      <span style={{
+                        fontSize: 10.5,
+                        fontWeight: 800,
+                        padding: '1px 6px',
+                        borderRadius: 12,
+                        background: active ? 'rgba(255,255,255,0.22)' : '#F1F5F9',
+                        color: active ? '#FFFFFF' : '#334155',
+                      }}>
+                        {pill.count}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
@@ -1336,9 +1596,9 @@ export default function Attendance() {
                       { time: '14:00', minH: 14, maxH: 16 },
                       { time: '16:00', minH: 16, maxH: 24 },
                     ];
-                    const total = Math.max(1, combinedAttendance.length);
+                    const total = Math.max(1, dateFilteredAttendance.length);
                     return slots.map(s => {
-                      const count = combinedAttendance.filter(r => {
+                      const count = dateFilteredAttendance.filter(r => {
                         const rawIn = r._raw?.timeIn || r._raw?.checkIn || r._raw?.check_in;
                         if (!rawIn) return false;
                         const dt = rawIn?.toDate ? rawIn.toDate() : new Date(rawIn);
@@ -1382,14 +1642,14 @@ export default function Attendance() {
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
               {(() => {
-                const total = combinedAttendance.length || 1;
-                const verifiedN = combinedAttendance.filter(r => r.verification === 'Verified').length;
-                const gpsN = combinedAttendance.filter(r => r.verification === 'GPS Geofence').length;
-                const missedN = combinedAttendance.filter(r => r.verification === 'No Show').length;
+                const total = dateFilteredAttendance.length || 1;
+                const verifiedN = dateFilteredAttendance.filter(r => r.verification === 'Verified').length;
+                const gpsN = dateFilteredAttendance.filter(r => ['GPS Check-In', 'GPS Geofence'].includes(r.verification)).length;
+                const missedN = dateFilteredAttendance.filter(r => r.verification === 'No Show').length;
                 return [
-                  { method: 'Verified On-Site', pct: combinedAttendance.length ? Math.round((verifiedN / total) * 100) : 0, fill: '#1E5ADB' },
-                  { method: 'GPS Geofence Flag', pct: combinedAttendance.length ? Math.round((gpsN / total) * 100) : 0, fill: '#10B981' },
-                  { method: 'No Show / Unverified', pct: combinedAttendance.length ? Math.round((missedN / total) * 100) : 0, fill: '#F59E0B' }
+                  { method: 'Face ID Verified', pct: dateFilteredAttendance.length ? Math.round((verifiedN / total) * 100) : 0, fill: '#1E5ADB' },
+                  { method: 'GPS Check-In / Geofence', pct: dateFilteredAttendance.length ? Math.round((gpsN / total) * 100) : 0, fill: '#10B981' },
+                  { method: 'No Show / Unverified', pct: dateFilteredAttendance.length ? Math.round((missedN / total) * 100) : 0, fill: '#F59E0B' }
                 ];
               })().map(b => (
                 <div key={b.method} style={{ background: '#F8FAFC', borderRadius: 6, padding: '5px 8px', border: '1px solid #F1F5F9' }}>
