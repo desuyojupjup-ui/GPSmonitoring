@@ -754,7 +754,16 @@ export default function Attendance() {
           matchedAsg = empAsgs[0] || null;
         }
 
-        // Sync live assigned sites count, completedSites & unvisitedSites from matched assignment
+        // Match employee doc once (used for live completedSites sync & Face ID verification check)
+        const matchedEmp = employees.find(e => {
+          if (!e) return false;
+          const eEmail = String(e.email || '').trim().toLowerCase();
+          const eIds = [e.id, e.idNum, e.uid].filter(Boolean).map(v => String(v).trim().toLowerCase());
+          const eName = String(e.name || '').trim().toLowerCase();
+          return (rEmail && eEmail && rEmail === eEmail) || (rEmpId && eIds.includes(rEmpId)) || (rName && eName && rName === eName);
+        });
+
+        // Sync live assigned sites count, completedSites & unvisitedSites from matched assignment + employee profile
         if (matchedAsg) {
           const rawAsgSites = Array.isArray(matchedAsg.assignedSites) && matchedAsg.assignedSites.length > 0
             ? matchedAsg.assignedSites
@@ -770,9 +779,24 @@ export default function Attendance() {
             }
           });
           if (liveSites.length > 0) {
+            const isTodayRow = Boolean(
+              !hasOut ||
+              (row.check_in_date && new Date(row.check_in_date).toDateString() === new Date().toDateString())
+            );
+            const completedFromVisits = Array.isArray(row.siteVisits)
+              ? row.siteVisits
+                  .filter(v => v && (String(v.status || '').toLowerCase() === 'completed' || v.departureTime || v.departedAt))
+                  .map(v => v.siteName || v.site || v.name)
+                  .filter(Boolean)
+              : [];
+            const empCompletedSites = (isTodayRow && Array.isArray(matchedEmp?.completedSites))
+              ? matchedEmp.completedSites
+              : [];
             const mergedCompletedRaw = [
               ...(Array.isArray(row.completedSites) ? row.completedSites : []),
+              ...completedFromVisits,
               ...(Array.isArray(matchedAsg.completedSites) ? matchedAsg.completedSites : []),
+              ...empCompletedSites,
             ];
             const completedLowerSet = new Set(
               mergedCompletedRaw.map(s => String(s || '').trim().toLowerCase()).filter(Boolean)
@@ -799,13 +823,6 @@ export default function Attendance() {
 
         // Requirement 4: Never display 'Verified' for an employee who has NOT completed Face ID registration
         if (row.verification === 'Verified') {
-          const matchedEmp = employees.find(e => {
-            if (!e) return false;
-            const eEmail = String(e.email || '').trim().toLowerCase();
-            const eIds = [e.id, e.idNum, e.uid].filter(Boolean).map(v => String(v).trim().toLowerCase());
-            const eName = String(e.name || '').trim().toLowerCase();
-            return (rEmail && eEmail && rEmail === eEmail) || (rEmpId && eIds.includes(rEmpId)) || (rName && eName && rName === eName);
-          });
           const empHasFace = Boolean(matchedEmp?.faceRegistered && (matchedEmp?.faceReferencePhoto || matchedEmp?.faceReferenceSignature?.version === 2));
           if (matchedEmp && !empHasFace) {
             row = { ...row, verification: rawRec.inFence === false ? 'GPS Geofence' : 'GPS Check-In' };
