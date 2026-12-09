@@ -250,16 +250,12 @@ export default function LiveTracking() {
     }
   }, [activeEmployees, selected]);
 
-  const onlineEmployees = activeEmployees.filter(emp => isEmployeeOnline(emp) || isLiveTrackableStatus(getStatus(emp)));
-
   const filtered = activeEmployees.filter(emp => {
     const matchS = emp.name?.toLowerCase().includes(search.toLowerCase()) || emp.idNum?.includes(search);
     const effStatus = getStatus(emp);
     const matchF =
       filter === 'all' ||
-      (filter === 'online'
-        ? (isEmployeeOnline(emp) || isLiveTrackableStatus(effStatus))
-        : effStatus.toLowerCase().replace(' ', '') === filter.toLowerCase().replace(' ', ''));
+      effStatus.toLowerCase().replace(' ', '') === filter.toLowerCase().replace(' ', '');
     return matchS && matchF;
   });
 
@@ -275,8 +271,6 @@ export default function LiveTracking() {
     }
     return { ...emp, lat, lng };
   }).filter(e => e.lat && e.lng);
-  const onlineCount = onlineEmployees.length;
-  const filteredOnlineCount = filtered.length;
 
   // Google Maps Tile Layers
   const tileUrls = {
@@ -289,7 +283,6 @@ export default function LiveTracking() {
     { id: 'all', label: 'All Active', icon: Users, color: '#1E8E3E', count: activeEmployees.length },
     { id: 'onsite', label: 'On Site', icon: MapPin, color: '#1E8E3E', count: activeEmployees.filter(e => getStatus(e) === 'On Site').length },
     { id: 'onduty', label: 'On Duty', icon: Activity, color: '#1E8E3E', count: activeEmployees.filter(e => getStatus(e) === 'On Duty').length },
-    { id: 'online', label: 'Online', icon: Wifi, color: '#10B981', count: onlineEmployees.length },
     { id: 'intransit', label: 'In Transit', icon: Truck, color: '#F59E0B', count: activeEmployees.filter(e => getStatus(e) === 'In Transit').length },
   ];
 
@@ -481,7 +474,7 @@ export default function LiveTracking() {
                       </button>
                       <span style={{ fontSize: 11, fontWeight: 700, color: selectedColor, display: 'flex', alignItems: 'center', gap: 5 }}>
                         <span style={{ width: 7, height: 7, borderRadius: '50%', background: selectedColor, ...(isSelectedOnline ? { boxShadow: `0 0 6px ${selectedColor}` } : {}) }} />
-                        {selectedStatus} {isSelectedOnline ? '(Online)' : '(Offline)'}
+                        {selectedStatus}
                       </span>
                     </div>
 
@@ -582,12 +575,9 @@ export default function LiveTracking() {
               <div style={{ display: 'flex', flexDirection: 'column' }}>
                 <div style={{ padding: '12px 16px', fontSize: 11, fontWeight: 700, color: '#70757A', borderBottom: '1px solid #F1F3F4', letterSpacing: '0.05em', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                   <span>ACTIVE WORKFORCE ({filtered.length})</span>
-                  <span style={{ color: filteredOnlineCount > 0 ? '#1E8E3E' : '#70757A', fontWeight: 700, fontSize: 11 }}>
-                    {filteredOnlineCount} ONLINE
-                  </span>
                 </div>
                 {filtered.length === 0 ? (
-                  <div style={{ padding: 30, textAlign: 'center', color: '#70757A', fontSize: 13 }}>No active or online employees right now.</div>
+                  <div style={{ padding: 30, textAlign: 'center', color: '#70757A', fontSize: 13 }}>No active employees on duty right now.</div>
                 ) : (
                   filtered.map(emp => {
                     const status = getStatus(emp);
@@ -666,19 +656,6 @@ export default function LiveTracking() {
               {m.label}
             </button>
           ))}
-        </div>
-
-        {/* Live Telemetry Status Badge */}
-        <div style={{
-          background: 'white', borderRadius: 20, padding: '6px 14px', display: 'flex', alignItems: 'center', gap: 8,
-          boxShadow: '0 2px 6px rgba(60,64,67,0.15)', border: '1px solid #DADCE0'
-        }}>
-          <span style={{
-            width: 8, height: 8, borderRadius: '50%',
-            background: onlineCount > 0 ? '#1E8E3E' : '#70757A',
-            animation: onlineCount > 0 ? 'googlePulse 1.5s infinite' : 'none'
-          }} />
-          <span style={{ fontSize: 12, fontWeight: 700, color: '#202124' }}>{onlineCount} Online</span>
         </div>
       </div>
 

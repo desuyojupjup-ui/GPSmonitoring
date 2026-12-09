@@ -5,7 +5,7 @@ import Swal from 'sweetalert2';
 import { db, collection, onSnapshot, addDoc, updateDoc, deleteDoc, doc, setDoc, query, getDocs, syncFirestoreServerClock } from '../firebase';
 import { showToast, showConfirmDelete } from '../utils/toast';
 import { useCompany, DEFAULT_COMPANY_ID } from '../utils/companyContext';
-import { isEmployeeOnline, observeEmployeeHeartbeats, mergeDuplicateEmployeeRecords, isServerClockSynced } from '../utils/statusUtils';
+import { isEmployeeOnline, observeEmployeeHeartbeats, mergeDuplicateEmployeeRecords, isServerClockSynced, parsePresenceTimestampMs } from '../utils/statusUtils';
 import { sanitizeIntegerInput, blockLettersKeyDown } from '../utils/inputValidation';
 import { ResponsiveContainer, PieChart, Pie, Cell, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid } from 'recharts';
 
@@ -100,7 +100,8 @@ function useToast() {
 }
 
 const STATUS_STYLE = {
-  'Online':            { background: '#D1FAE5', color: '#065F46', dot: '#10B981' },
+  'On Duty':           { background: '#DCFCE7', color: '#166534', dot: '#16A34A' },
+  'Online':            { background: '#CCFBF1', color: '#0F766E', dot: '#14B8A6' },
   'Offline':           { background: '#F3F4F6', color: '#374151', dot: '#9CA3AF' },
   'Active':            { background: '#D1FAE5', color: '#065F46', dot: '#10B981' },
   'Upcoming':          { background: '#FEF3C7', color: '#92400E', dot: '#F59E0B' },
@@ -563,15 +564,33 @@ export function resolveLiveAssignmentStatus(asg, attendanceList = [], employeesL
     : null;
 
   const empOnline = matchedEmp ? isEmployeeOnline(matchedEmp, hasExplicitNow ? effectiveNow.getTime() : undefined) : false;
+  const ended = isAssignmentEnded(asg, effectiveNow);
 
-  if (isAssignmentEnded(asg, effectiveNow)) {
-    if (attInfo.hasCheckIn && !attInfo.hasCheckOut && empOnline) {
-      return 'Online';
+  // Checked-in & not yet checked-out -> On Duty (even if employee closed/minimized the mobile app)
+  if (attInfo.hasCheckIn && !attInfo.hasCheckOut) {
+    return 'On Duty';
+  }
+
+  // Fallback for active (non-ended) shift when employee doc reflects active duty check-in (e.g. phone-vs-PC date skew)
+  if (!ended && matchedEmp) {
+    const empSt = String(matchedEmp.status || '').trim().toLowerCase();
+    const empAttSt = String(matchedEmp.attendanceStatus || '').trim().toLowerCase();
+    const empInDuty =
+      empSt === 'on duty' || empSt === 'on site' || empSt === 'in transit' ||
+      empAttSt === 'on duty' || empAttSt === 'on site' || empAttSt === 'present';
+    const inMs = parsePresenceTimestampMs(matchedEmp.lastCheckIn);
+    const outMs = parsePresenceTimestampMs(matchedEmp.lastCheckOut);
+    const notCheckedOut = !(outMs > 0 && outMs >= inMs);
+    if (empInDuty && notCheckedOut) {
+      return 'On Duty';
     }
+  }
+
+  if (ended) {
     return 'Offline';
   }
 
-  if (empOnline || (attInfo.hasCheckIn && !attInfo.hasCheckOut)) {
+  if (empOnline) {
     return 'Online';
   }
   return 'Offline';
@@ -637,6 +656,7 @@ export default function Assignments() {
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('All'); // 'All' | 'Fixed Site Employee' | 'Mobile Field Employee'
+  const [statusFilter, setStatusFilter] = useState('All'); // 'All' | 'On Duty' | 'Online' | 'Upcoming' | 'Completed' | 'Offline'
   const [modal, setModal] = useState(false);
   const [form, setForm] = useState(EMPTY);
   const [editId, setEditId] = useState(null);
@@ -649,15 +669,93 @@ export default function Assignments() {
   const scopedRawData = React.useMemo(() => rawData.filter(matchesCompany), [rawData, matchesCompany]);
 
   // Unified Assignments: manage BOTH Fixed Site Employee and Mobile Field Employee assignments here
-  const data = scopedRawData;
-  const fixedEmployees = employees.filter(e => {
+  // Include legacy/profile-backed Fixed Site employee schedules so Fixed Site tab always shows all scheduled fixed staff
+  const fixedEmployees = React.useMemo(() => employees.filter(e => {
     const wt = (e.workType || 'Fixed Site Employee').toString().trim().toLowerCase();
     return !wt.includes('mobile') && !wt.includes('field');
-  });
-  const fieldEmployees = employees.filter(e => {
+  }), [employees]);
+  const fieldEmployees = React.useMemo(() => employees.filter(e => {
     const wt = (e.workType || '').toString().trim().toLowerCase();
     return wt.includes('mobile') || wt.includes('field');
-  });
+  }), [employees]);
+
+  const data = React.useMemo(() => {
+    const todayIso = new Date().toISOString().split('T')[0];
+    const profileFixedRows = [];
+
+    fixedEmployees.forEach((emp) => {
+      if (!emp || !emp.id) return;
+      const empIdKey = String(emp.idNum || emp.id || '').trim().toLowerCase();
+      const empEmailKey = String(emp.email || '').trim().toLowerCase();
+      const empNameKey = String(emp.name || '').trim().toLowerCase();
+
+      // Skip if this fixed employee already has a non-cancelled record in Assignments collection
+      const alreadyHasAsg = scopedRawData.some((a) => {
+        if (!a) return false;
+        const st = String(a.status || '').trim().toLowerCase();
+        if (st === 'cancelled') return false;
+        const aId = String(a.empId || a.employeeId || a.employeeUid || '').trim().toLowerCase();
+        const aEmail = String(a.empEmail || a.employeeEmail || a.email || '').trim().toLowerCase();
+        const aName = String(a.empName || a.employeeName || '').trim().toLowerCase();
+        if (empEmailKey && aEmail && empEmailKey === aEmail) return true;
+        if (empIdKey && aId && empIdKey === aId) return true;
+        if (empNameKey && aName && empNameKey === aName) return true;
+        return false;
+      });
+      if (alreadyHasAsg) return;
+
+      const rawSite = String(emp.assignedSite || emp.site || '').trim();
+      const rawSiteLower = rawSite.toLowerCase();
+      const hasRawSite = Boolean(rawSite && rawSiteLower !== 'unassigned' && rawSiteLower !== 'none' && rawSiteLower !== 'no site assigned');
+      const matchedSite = sites.find((s) =>
+        (emp.assignedSiteId && s.id === emp.assignedSiteId) ||
+        (hasRawSite && (s.id === rawSite || String(s.name || '').trim().toLowerCase() === rawSiteLower))
+      );
+      const resolvedSiteName = matchedSite?.name || (hasRawSite ? rawSite : (Array.isArray(emp.assignedSites) && emp.assignedSites[0] ? String(emp.assignedSites[0]).trim() : ''));
+
+      const rawShift = String(emp.shift || emp.shiftTime || '').trim();
+      const rawShiftLower = rawShift.toLowerCase();
+      const hasRawShift = Boolean(rawShift && rawShiftLower !== 'unassigned' && rawShiftLower !== 'none' && rawShiftLower !== 'flexible');
+
+      if (!resolvedSiteName && !hasRawShift) return;
+
+      const resolvedDate =
+        extractDateString(emp.assignDate || emp.assignmentUpdatedAt || emp.createdAt || emp.dateRegistered) ||
+        todayIso;
+
+      profileFixedRows.push({
+        id: `emp_fixed_${emp.id}`,
+        isFromEmployeeProfile: true,
+        sourceEmployeeDocId: emp.id,
+        empId: emp.idNum || emp.id || '',
+        employeeId: emp.idNum || emp.id || '',
+        employeeUid: emp.uid || emp.id || '',
+        empName: emp.name || 'Fixed Employee',
+        employeeName: emp.name || 'Fixed Employee',
+        empEmail: emp.email || '',
+        employeeEmail: emp.email || '',
+        workType: 'Fixed Site Employee',
+        site: resolvedSiteName || 'Assigned Worksite',
+        siteId: emp.assignedSiteId || matchedSite?.id || '',
+        assignedSites: resolvedSiteName ? [resolvedSiteName] : [],
+        shift: hasRawShift ? rawShift : '08:00 AM - 05:00 PM',
+        shiftTime: hasRawShift ? rawShift : '08:00 AM - 05:00 PM',
+        shiftStart: emp.shiftStart || '',
+        shiftEnd: emp.shiftEnd || '',
+        workDays: Array.isArray(emp.workDays) && emp.workDays.length > 0 ? emp.workDays : ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'],
+        geofenceRadius: Number(emp.geofenceRadius) || Number(matchedSite?.radius) || 20,
+        locationSyncInterval: Number(emp.locationSyncInterval) || 30,
+        assignDate: resolvedDate,
+        status: 'Active',
+        companyId: emp.companyId || '',
+        createdAt: emp.createdAt || 0,
+        updatedAt: emp.updatedAt || emp.assignmentUpdatedAt || 0,
+      });
+    });
+
+    return [...scopedRawData, ...profileFixedRows];
+  }, [scopedRawData, fixedEmployees, sites]);
+
   const fixedAssignmentsCount = data.filter(d => isFixedEmployeeAssignment(d, employees)).length;
   const mobileAssignmentsCount = data.length - fixedAssignmentsCount;
 
@@ -767,7 +865,7 @@ export default function Assignments() {
 
     currentData.forEach(async (asg) => {
       try {
-        if (!asg || !asg.id) return;
+        if (!asg || !asg.id || asg.isFromEmployeeProfile) return;
         const rawStatus = (asg.status || '').toLowerCase();
         if (rawStatus === 'cancelled') return;
 
@@ -1071,14 +1169,16 @@ export default function Assignments() {
 
   const totalAssignments = data.length || 1;
 
-  // Chart 1: Auto-Detected Assignment Status Breakdown (Online, Offline, Upcoming, Completed)
+  // Chart 1: Auto-Detected Assignment Status Breakdown (On Duty, Online, Upcoming, Completed, Offline)
+  const onDutyAsgCount    = data.filter(d => resolveLiveAssignmentStatus(d, attendance, employees) === 'On Duty').length;
   const onlineAsgCount    = data.filter(d => resolveLiveAssignmentStatus(d, attendance, employees) === 'Online').length;
-  const offlineAsgCount   = data.filter(d => resolveLiveAssignmentStatus(d, attendance, employees) === 'Offline').length;
   const upcomingCount     = data.filter(d => resolveLiveAssignmentStatus(d, attendance, employees) === 'Upcoming').length;
   const completedCount    = data.filter(d => resolveLiveAssignmentStatus(d, attendance, employees) === 'Completed').length;
+  const offlineAsgCount   = data.filter(d => resolveLiveAssignmentStatus(d, attendance, employees) === 'Offline').length;
 
   const asgStatusChartData = [
-    { name: 'Online', value: onlineAsgCount, color: '#10B981', pct: ((onlineAsgCount / totalAssignments) * 100).toFixed(0) },
+    { name: 'On Duty', value: onDutyAsgCount, color: '#16A34A', pct: ((onDutyAsgCount / totalAssignments) * 100).toFixed(0) },
+    { name: 'Online', value: onlineAsgCount, color: '#14B8A6', pct: ((onlineAsgCount / totalAssignments) * 100).toFixed(0) },
     { name: 'Upcoming', value: upcomingCount, color: '#F59E0B', pct: ((upcomingCount / totalAssignments) * 100).toFixed(0) },
     { name: 'Completed', value: completedCount, color: '#3B82F6', pct: ((completedCount / totalAssignments) * 100).toFixed(0) },
     { name: 'Offline', value: offlineAsgCount, color: '#9CA3AF', pct: ((offlineAsgCount / totalAssignments) * 100).toFixed(0) },
@@ -1121,20 +1221,22 @@ export default function Assignments() {
       const isFixedRow = isFixedEmployeeAssignment(d, employees);
       if (categoryFilter === 'Fixed Site Employee' && !isFixedRow) return false;
       if (categoryFilter === 'Mobile Field Employee' && isFixedRow) return false;
+      const liveSt = resolveLiveAssignmentStatus(d, attendance, employees);
+      if (statusFilter !== 'All' && liveSt !== statusFilter) return false;
       const q = search.toLowerCase();
       return (
         (d.empName || '').toLowerCase().includes(q) ||
         (d.site || '').toLowerCase().includes(q) ||
         (isFixedRow ? 'fixed site' : 'mobile field').includes(q) ||
-        (resolveLiveAssignmentStatus(d, attendance, employees) || '').toLowerCase().includes(q)
+        (liveSt || '').toLowerCase().includes(q)
       );
     })
     .slice()
     .sort((a, b) => {
-      // Show Online & Upcoming & newest scheduled dates first, pushing older Completed shifts below
-      const rank = { Online: 0, Upcoming: 1, Offline: 2, Completed: 3 };
-      const ra = rank[resolveLiveAssignmentStatus(a, attendance, employees)] ?? 2;
-      const rb = rank[resolveLiveAssignmentStatus(b, attendance, employees)] ?? 2;
+      // Show On Duty, Online, Upcoming & newest scheduled dates first, pushing older Completed shifts below
+      const rank = { 'On Duty': 0, Online: 1, Upcoming: 2, Offline: 3, Completed: 4 };
+      const ra = rank[resolveLiveAssignmentStatus(a, attendance, employees)] ?? 3;
+      const rb = rank[resolveLiveAssignmentStatus(b, attendance, employees)] ?? 3;
       if (ra !== rb) return ra - rb;
       const da = extractDateString(a.assignDate || a.scheduleDate || a.date) || '';
       const dbStr = extractDateString(b.assignDate || b.scheduleDate || b.date) || '';
@@ -1178,7 +1280,8 @@ export default function Assignments() {
     if (confirmed) {
       try {
         const itemsToDelete = data.filter(d => selectedIds.includes(d.id));
-        await Promise.all(selectedIds.flatMap(id => [
+        const realIdsToDelete = itemsToDelete.filter(d => !d.isFromEmployeeProfile).map(d => d.id);
+        await Promise.all(realIdsToDelete.flatMap(id => [
           deleteDoc(doc(db, 'Assignments', id)).catch(() => {}),
           deleteDoc(doc(db, 'assignments', id)).catch(() => {})
         ]));
@@ -1188,6 +1291,20 @@ export default function Assignments() {
         const empSnap = await getDocs(collection(db, 'employees')).catch(() => null);
         if (empSnap && !empSnap.empty) {
           for (const item of itemsToDelete) {
+            if (item.isFromEmployeeProfile && item.sourceEmployeeDocId) {
+              await updateDoc(doc(db, 'employees', item.sourceEmployeeDocId), {
+                assignedSite: 'Unassigned',
+                assignedSiteId: '',
+                assignedSites: [],
+                assignedDestinations: [],
+                destinationSchedule: [],
+                shift: 'Unassigned',
+                shiftTime: '',
+                workDays: [],
+                updatedAt: Date.now()
+              }).catch(() => {});
+              continue;
+            }
             const hasAnotherActive = data.some(other =>
               other && !remainingIds.has(other.id) &&
               other.status !== 'Cancelled' && other.status !== 'Completed' &&
@@ -1210,6 +1327,7 @@ export default function Assignments() {
                   assignedDestinations: [],
                   destinationSchedule: [],
                   shift: 'Unassigned',
+                  shiftTime: '',
                   workDays: [],
                   updatedAt: Date.now()
                 }).catch(() => {});
@@ -1295,7 +1413,7 @@ export default function Assignments() {
       estimatedTravelTimeMinutes: Number(row.estimatedTravelTimeMinutes) || 30,
       routeTravelTimes: isFixedRow ? [] : buildRouteLegs(sitesArray, existingLegs, Number(row.estimatedTravelTimeMinutes) || 30),
     });
-    setEditId(row.id);
+    setEditId(row.isFromEmployeeProfile ? null : row.id);
     setModal(true);
   };
 
@@ -1324,37 +1442,54 @@ export default function Assignments() {
     );
     if (confirmed) {
       try {
-        await deleteDoc(doc(db, 'Assignments', id)).catch(() => {});
-        await deleteDoc(doc(db, 'assignments', id)).catch(() => {});
+        if (!itemToDelete?.isFromEmployeeProfile) {
+          await deleteDoc(doc(db, 'Assignments', id)).catch(() => {});
+          await deleteDoc(doc(db, 'assignments', id)).catch(() => {});
+        }
 
         if (itemToDelete) {
-          const hasAnotherActive = data.some(other =>
-            other && other.id !== id &&
-            other.status !== 'Cancelled' && other.status !== 'Completed' &&
-            matchesAssignmentEmployee(itemToDelete, other)
-          );
-          if (!hasAnotherActive) {
-            const empIdToClear = (itemToDelete.employeeId || itemToDelete.empId || itemToDelete.employeeUid || '').toString().toLowerCase();
-            const empNameToClear = (itemToDelete.employeeName || itemToDelete.empName || '').toLowerCase();
-            const empSnap = await getDocs(collection(db, 'employees')).catch(() => null);
-            if (empSnap && !empSnap.empty) {
-              for (const empDoc of empSnap.docs) {
-                const ed = empDoc.data();
-                const eId = (ed.idNum || ed.id || ed.uid || '').toString().toLowerCase();
-                const eName = (ed.name || '').toLowerCase();
-                const isMatch = (empIdToClear && eId && (eId === empIdToClear || eId.includes(empIdToClear))) ||
-                                (empNameToClear && eName && (eName === empNameToClear || eName.includes(empNameToClear)));
-                if (isMatch) {
-                  await updateDoc(doc(db, 'employees', empDoc.id), {
-                    assignedSite: 'Unassigned',
-                    assignedSiteId: '',
-                    assignedSites: [],
-                    assignedDestinations: [],
-                    destinationSchedule: [],
-                    shift: 'Unassigned',
-                    workDays: [],
-                    updatedAt: Date.now()
-                  }).catch(() => {});
+          if (itemToDelete.isFromEmployeeProfile && itemToDelete.sourceEmployeeDocId) {
+            await updateDoc(doc(db, 'employees', itemToDelete.sourceEmployeeDocId), {
+              assignedSite: 'Unassigned',
+              assignedSiteId: '',
+              assignedSites: [],
+              assignedDestinations: [],
+              destinationSchedule: [],
+              shift: 'Unassigned',
+              shiftTime: '',
+              workDays: [],
+              updatedAt: Date.now()
+            }).catch(() => {});
+          } else {
+            const hasAnotherActive = data.some(other =>
+              other && other.id !== id &&
+              other.status !== 'Cancelled' && other.status !== 'Completed' &&
+              matchesAssignmentEmployee(itemToDelete, other)
+            );
+            if (!hasAnotherActive) {
+              const empIdToClear = (itemToDelete.employeeId || itemToDelete.empId || itemToDelete.employeeUid || '').toString().toLowerCase();
+              const empNameToClear = (itemToDelete.employeeName || itemToDelete.empName || '').toLowerCase();
+              const empSnap = await getDocs(collection(db, 'employees')).catch(() => null);
+              if (empSnap && !empSnap.empty) {
+                for (const empDoc of empSnap.docs) {
+                  const ed = empDoc.data();
+                  const eId = (ed.idNum || ed.id || ed.uid || '').toString().toLowerCase();
+                  const eName = (ed.name || '').toLowerCase();
+                  const isMatch = (empIdToClear && eId && (eId === empIdToClear || eId.includes(empIdToClear))) ||
+                                  (empNameToClear && eName && (eName === empNameToClear || eName.includes(empNameToClear)));
+                  if (isMatch) {
+                    await updateDoc(doc(db, 'employees', empDoc.id), {
+                      assignedSite: 'Unassigned',
+                      assignedSiteId: '',
+                      assignedSites: [],
+                      assignedDestinations: [],
+                      destinationSchedule: [],
+                      shift: 'Unassigned',
+                      shiftTime: '',
+                      workDays: [],
+                      updatedAt: Date.now()
+                    }).catch(() => {});
+                  }
                 }
               }
             }
@@ -1856,11 +1991,25 @@ export default function Assignments() {
             </div>
           </div>
 
-          <div style={{ display: 'flex', gap: 12, padding: 16, borderBottom: '1px solid #F3F4F6', alignItems: 'center' }}>
-            <div style={{ flex: 1, display: 'flex', alignItems: 'center', gap: 8, border: '1px solid #E5E7EB', borderRadius: 6, padding: '8px 12px' }}>
+          <div style={{ display: 'flex', gap: 12, padding: 16, borderBottom: '1px solid #F3F4F6', alignItems: 'center', flexWrap: 'wrap' }}>
+            <div style={{ flex: 1, minWidth: 200, display: 'flex', alignItems: 'center', gap: 8, border: '1px solid #E5E7EB', borderRadius: 6, padding: '8px 12px' }}>
               <Search size={14} color="#9CA3AF" />
               <input placeholder="Search by employee, category, or site..." value={search} onChange={e => setSearch(e.target.value)} style={{ border: 'none', outline: 'none', width: '100%', fontSize: 13, color: '#374151' }} />
             </div>
+
+            <select
+              value={statusFilter}
+              onChange={(e) => { setStatusFilter(e.target.value); setPage(1); }}
+              aria-label="Filter by assignment status"
+              style={{ padding: '8px 12px', borderRadius: 6, border: '1px solid #E5E7EB', fontSize: 13, fontWeight: 600, color: '#374151', background: 'white', outline: 'none', cursor: 'pointer' }}
+            >
+              <option value="All">All Statuses</option>
+              <option value="On Duty">On Duty ({onDutyAsgCount})</option>
+              <option value="Online">Online ({onlineAsgCount})</option>
+              <option value="Upcoming">Upcoming ({upcomingCount})</option>
+              <option value="Completed">Completed ({completedCount})</option>
+              <option value="Offline">Offline ({offlineAsgCount})</option>
+            </select>
 
             {selectedIds.length > 0 && (
               <button
