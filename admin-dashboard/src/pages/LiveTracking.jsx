@@ -272,18 +272,14 @@ export default function LiveTracking() {
     return matchS && matchF;
   });
 
-  const mappable = filtered.map(emp => {
-    let lat = emp.lat ?? emp.latitude;
-    let lng = emp.lng ?? emp.longitude;
-    if ((!lat || !lng) && (emp.assignedSite || emp.assignedSiteId)) {
-      const matchedSite = sites.find(s => s.id === emp.assignedSiteId || s.name === emp.assignedSite);
-      if (matchedSite && (matchedSite.lat || matchedSite.latitude) && (matchedSite.lng || matchedSite.longitude)) {
-        lat = matchedSite.lat ?? matchedSite.latitude;
-        lng = matchedSite.lng ?? matchedSite.longitude;
-      }
-    }
-    return { ...emp, lat, lng };
-  }).filter(e => e.lat && e.lng);
+  // Only plot employees with real GPS coordinates reported by their device — NEVER fabricate a pin at their assigned site
+  const mappable = filtered
+    .map(emp => {
+      const lat = emp.lat ?? emp.latitude ?? null;
+      const lng = emp.lng ?? emp.longitude ?? null;
+      return { ...emp, lat, lng };
+    })
+    .filter(e => typeof e.lat === 'number' && typeof e.lng === 'number' && !isNaN(e.lat) && !isNaN(e.lng) && (e.lat !== 0 || e.lng !== 0));
 
   // Google Maps Tile Layers
   const tileUrls = {

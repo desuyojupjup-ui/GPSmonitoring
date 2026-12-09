@@ -52,7 +52,6 @@ export function getLatestPresenceMs(emp) {
     emp.lastActive,
     emp.lastSeen,
     emp.lastLocationUpdate,
-    emp.updatedAt,
     emp.lastLogin,
   ].map(parsePresenceTimestampMs).filter((ms) => ms > 0);
   return times.length > 0 ? Math.max(...times) : 0;
@@ -169,14 +168,13 @@ export function isEmployeeOnline(emp, customNow) {
     }
   }
 
-  // 2. Check freshest valid timestamp across all client presence & activity fields
-  //    Test against BOTH serverNow (phone on real UTC while PC clock is shifted) and localNow
+  // 2. Check freshest valid timestamp across real mobile presence & activity fields
+  //    (NEVER use `emp.updatedAt`, which is written by Admin edits/assignments even if employee never logged in!)
   const candidates = [
     emp.lastHeartbeat,
     emp.lastActive,
     emp.lastSeen,
     emp.lastLocationUpdate,
-    emp.updatedAt,
     emp.lastLogin,
   ]
     .map(parsePresenceTimestampMs)
@@ -747,13 +745,8 @@ export function isEmployeeOnSite(emp, sites = [], assignments = [], attendanceOr
     return true;
   }
 
-  // If status is explicitly On Site, has assigned site, and no breach reported, count as On Site
+  // If status is explicitly On Site with verified GPS or check-in, and no breach reported, count as On Site
   if (rawStatus === 'On Site' || (emp.attendanceStatus || '').trim().toLowerCase() === 'on site') {
-    return true;
-  }
-
-  // If checked in today without breach, and assigned site exists
-  if (matchedSites.length > 0 && isEmployeeActiveOnShift(emp, attendance)) {
     return true;
   }
 

@@ -725,24 +725,80 @@ export default function Attendance() {
     const list = attendance
       .filter(a => a && a.id)
       .map(a => {
-        const st = (a.status || '').toLowerCase();
-        const hasIn = a.check_in && a.check_in !== '—' && !String(a.check_in).startsWith('Missed');
-        const hasOut = a.check_out && a.check_out !== '—';
+        let row = a;
+        const rawRec = a._raw || {};
+        const st = (row.status || '').toLowerCase();
+        const hasIn = row.check_in && row.check_in !== '—' && !String(row.check_in).startsWith('Missed');
+        const hasOut = row.check_out && row.check_out !== '—';
+
+        // Match live assignment by assignmentId first, then by employee (newest non-cancelled assignment)
+        const rEmail = String(rawRec.email || rawRec.employeeEmail || '').trim().toLowerCase();
+        const rEmpId = String(rawRec.employeeId || rawRec.employee_id || rawRec.empId || '').trim().toLowerCase();
+        const rName = String(row.employee_name || '').trim().toLowerCase();
+
+        let matchedAsg = row.assignmentId
+          ? assignments.find(x => x && (x.id === row.assignmentId || x.assignmentId === row.assignmentId))
+          : null;
+        if (!matchedAsg) {
+          const empAsgs = assignments
+            .filter(x => {
+              if (!x) return false;
+              const xSt = String(x.status || '').trim().toLowerCase();
+              if (xSt === 'cancelled' || xSt === 'archived') return false;
+              const xEmail = String(x.employeeEmail || x.empEmail || x.email || '').trim().toLowerCase();
+              const xId = String(x.employeeId || x.empId || x.employeeUid || '').trim().toLowerCase();
+              const xName = String(x.employeeName || x.empName || '').trim().toLowerCase();
+              return (rEmail && xEmail && rEmail === xEmail) || (rEmpId && xId && rEmpId === xId) || (rName && xName && rName === xName);
+            })
+            .sort((x, y) => Number(y.assignmentVersion || y.updatedAt || y.createdAt || 0) - Number(x.assignmentVersion || x.updatedAt || x.createdAt || 0));
+          matchedAsg = empAsgs[0] || null;
+        }
+
+        // Sync live assigned sites count, completedSites & unvisitedSites from matched assignment
+        if (matchedAsg) {
+          const rawAsgSites = Array.isArray(matchedAsg.assignedSites) && matchedAsg.assignedSites.length > 0
+            ? matchedAsg.assignedSites
+            : (matchedAsg.site ? String(matchedAsg.site).split(',') : []);
+          const liveSites = [];
+          const seenSiteLower = new Set();
+          rawAsgSites.forEach(s => {
+            const clean = String(s || '').trim();
+            const low = clean.toLowerCase();
+            if (clean && low !== 'unassigned' && low !== 'none' && !seenSiteLower.has(low)) {
+              seenSiteLower.add(low);
+              liveSites.push(clean);
+            }
+          });
+          if (liveSites.length > 0) {
+            const mergedCompletedRaw = [
+              ...(Array.isArray(row.completedSites) ? row.completedSites : []),
+              ...(Array.isArray(matchedAsg.completedSites) ? matchedAsg.completedSites : []),
+            ];
+            const completedLowerSet = new Set(
+              mergedCompletedRaw.map(s => String(s || '').trim().toLowerCase()).filter(Boolean)
+            );
+            const completedList = liveSites.filter(s => completedLowerSet.has(s.toLowerCase()));
+            const unvisitedList = liveSites.filter(s => !completedLowerSet.has(s.toLowerCase()));
+            row = {
+              ...row,
+              totalAssignedSites: liveSites.length,
+              completedSites: completedList,
+              unvisitedSites: unvisitedList,
+              hasIncompleteSiteVisits: unvisitedList.length > 0,
+            };
+          }
+        }
+
         if (st === 'missed shift' && hasIn && !hasOut) {
-          return { ...a, status: 'Missed Check-Out', verification: a.verification === 'No Show' ? 'GPS Check-In' : a.verification };
-        }
-        if (hasIn && !hasOut && ['on site', 'checked in', 'on duty', 'present', 'missed check-out'].includes(st)) {
-          const asg = assignments.find(x => x && (x.id === a.assignmentId));
+          row = { ...row, status: 'Missed Check-Out', verification: row.verification === 'No Show' ? 'GPS Check-In' : row.verification };
+        } else if (hasIn && !hasOut && ['on site', 'checked in', 'on duty', 'present', 'missed check-out'].includes(st)) {
           let ended = false;
-          try { ended = asg ? isAssignmentEnded(asg, nowTs) : false; } catch (_) {}
-          if (ended || st === 'missed check-out') return { ...a, status: 'Missed Check-Out' };
+          try { ended = matchedAsg ? isAssignmentEnded(matchedAsg, nowTs) : false; } catch (_) {}
+          if (ended || st === 'missed check-out') row = { ...row, status: 'Missed Check-Out' };
         }
+
         // Requirement 4: Never display 'Verified' for an employee who has NOT completed Face ID registration
-        if (a.verification === 'Verified') {
-          const rawRec = a._raw || {};
-          const rEmail = String(rawRec.email || rawRec.employeeEmail || '').trim().toLowerCase();
-          const rEmpId = String(rawRec.employeeId || rawRec.employee_id || rawRec.empId || '').trim().toLowerCase();
-          const rName = String(a.employee_name || '').trim().toLowerCase();
+        if (row.verification === 'Verified') {
           const matchedEmp = employees.find(e => {
             if (!e) return false;
             const eEmail = String(e.email || '').trim().toLowerCase();
@@ -752,10 +808,10 @@ export default function Attendance() {
           });
           const empHasFace = Boolean(matchedEmp?.faceRegistered && (matchedEmp?.faceReferencePhoto || matchedEmp?.faceReferenceSignature?.version === 2));
           if (matchedEmp && !empHasFace) {
-            return { ...a, verification: rawRec.inFence === false ? 'GPS Geofence' : 'GPS Check-In' };
+            row = { ...row, verification: rawRec.inFence === false ? 'GPS Geofence' : 'GPS Check-In' };
           }
         }
-        return a;
+        return row;
       });
     const existingKeys = new Set();
     list.forEach(a => {
