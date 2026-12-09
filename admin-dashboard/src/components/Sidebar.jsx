@@ -3,7 +3,7 @@ import { NavLink } from 'react-router-dom';
 import {
   LayoutDashboard, Map, Users, MapPin, ClipboardList,
   CalendarCheck, FileBarChart2, Bell, Settings, ShieldCheck, ScrollText,
-  ScanLine, ShieldAlert, ShieldX, Clock, ChevronsLeft, ChevronsRight, Building2, Activity, X
+  ScanLine, ShieldAlert, ShieldX, Clock, ChevronsLeft, ChevronsRight, Building2, Activity, X, CreditCard
 } from 'lucide-react';
 import { isPathAllowedForUser, getRoleConfig, isDeveloper } from '../utils/roles';
 import { useCompany } from '../utils/companyContext';
@@ -30,8 +30,9 @@ const navItems = [
   { to: '/delay-reports', icon: Clock,          label: 'Delays & Incidents' },
   { to: '/reports',     icon: FileBarChart2,    label: 'Reports' },
   { to: '/notifications', icon: Bell,           label: 'Notifications' },
-  { to: '/settings',    icon: Settings,         label: 'Settings' },
-  { to: '/users',       icon: ShieldCheck,      label: 'Users & Roles' },
+  { to: '/settings',     icon: Settings,         label: 'Settings' },
+  { to: '/subscription', icon: CreditCard,       label: 'Subscription & Support' },
+  { to: '/users',        icon: ShieldCheck,      label: 'Users & Roles' },
   { to: '/logs',        icon: ScrollText,       label: 'Activity Logs' },
 ];
 

@@ -366,10 +366,23 @@ service cloud.firestore {
       allow delete: if isDeveloper();
     }
 
-    // ── Platform Release Config (Developer publishes universal Mobile App APK URL; all authenticated portals read) ──
+    // ── Platform Release, Plans & Support Config (public read for support_contact/subscription_plans; Developer writes) ──
     match /platform_config/{docId} {
-      allow read: if isAuthenticated();
+      allow read: if isAuthenticated() || docId in ['support_contact', 'subscription_plans'];
       allow create, update, delete: if isDeveloper();
+    }
+
+    // ── Subscription Payments Ledger (Developer manages external payments; Company Admin reads own company only) ──
+    match /subscription_payments/{paymentId} {
+      allow read: if canReadSameCompany();
+      allow create, update, delete: if isDeveloper();
+    }
+
+    // ── Customer Inquiries & Renewal Requests (Login inquiries + Company Portal renewal/support requests) ──
+    match /customer_inquiries/{inquiryId} {
+      allow read: if canReadSameCompany();
+      allow create: if request.resource.data.keys().hasAll(['message', 'status']);
+      allow update, delete: if isDeveloper();
     }
 
     // ── Companies Directory (Developer manages plans/activation; Company Admin may update own logoUrl only) ──

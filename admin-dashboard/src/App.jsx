@@ -22,6 +22,7 @@ import AIAssistant from './pages/AIAssistant';
 import Login from './pages/Login';
 import DeveloperPortal from './pages/DeveloperPortal';
 import DeveloperMonitoring from './pages/DeveloperMonitoring';
+import SubscriptionSupport from './pages/SubscriptionSupport';
 
 import TopNav from './components/TopNav';
 import FloatingChatButton from './components/FloatingChatButton';
@@ -239,6 +240,7 @@ function AppContent() {
                     <Route path="/reports" element={<RoleRoute path="/reports" element={<ReportsPage />} user={user} />} />
                     <Route path="/notifications" element={<RoleRoute path="/notifications" element={<NotificationsPage />} user={user} />} />
                     <Route path="/settings" element={<RoleRoute path="/settings" element={<Settings />} user={user} />} />
+                    <Route path="/subscription" element={<RoleRoute path="/subscription" element={<SubscriptionSupport />} user={user} />} />
                     <Route path="/users" element={<RoleRoute path="/users" element={<UsersRoles />} user={user} />} />
                     <Route path="/logs" element={<RoleRoute path="/logs" element={<ActivityLogs />} user={user} />} />
                     <Route path="/ai-assistant" element={<RoleRoute path="/ai-assistant" element={<AIAssistant />} user={user} />} />

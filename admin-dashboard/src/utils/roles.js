@@ -45,6 +45,7 @@ export const PATH_TO_PERMISSION = {
   '/notifications':  'notifications',
   '/users':          'users',
   '/settings':       'settings',
+  '/subscription':   'dashboard',
   '/logs':           'activity_logs',
   '/ai-assistant':   'dashboard',
 };

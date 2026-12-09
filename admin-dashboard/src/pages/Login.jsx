@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { 
   Mail, Lock, Eye, EyeOff, ArrowRight, Activity, ShieldCheck, 
-  PieChart, Users, LogOut, LayoutDashboard, AlertCircle, CheckCircle2, ShieldAlert
+  PieChart, Users, LogOut, LayoutDashboard, AlertCircle, CheckCircle2, ShieldAlert,
+  Phone, HelpCircle, X, Send, Clock
 } from 'lucide-react';
 import Swal from 'sweetalert2';
 import bgImage from '../assets/background.png';
@@ -10,7 +11,13 @@ import logoImage from '../assets/logo.png';
 import loginCardImage from '../assets/login-card-backup.png';
 import { showToast } from '../utils/toast';
 import { 
+  db,
   auth, 
+  collection,
+  doc,
+  addDoc,
+  getDoc,
+  serverTimestamp,
   isRealFirebaseConfigured, 
   signInWithEmailAndPassword, 
   sendPasswordResetEmail,
@@ -19,6 +26,7 @@ import {
 } from '../firebase';
 
 import { isDeveloper } from '../utils/roles';
+import { DEFAULT_PROVIDER_SUPPORT, DEFAULT_SUBSCRIPTION_PLANS } from '../utils/subscriptionUtils';
 
 export default function Login({ onLogin, currentUser, onLogout, portalMode = 'company' }) {
   const navigate = useNavigate();
@@ -31,6 +39,69 @@ export default function Login({ onLogin, currentUser, onLogout, portalMode = 'co
   const [showPwd, setShowPwd] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+
+  // Subscription Inquiry & Contact System Provider Modal (for prospective companies on /login)
+  const [supportModal, setSupportModal] = useState(false);
+  const [providerSupport, setProviderSupport] = useState(DEFAULT_PROVIDER_SUPPORT);
+  const [availablePlans, setAvailablePlans] = useState(DEFAULT_SUBSCRIPTION_PLANS);
+  const [submittingInquiry, setSubmittingInquiry] = useState(false);
+  const [inquirySent, setInquirySent] = useState(false);
+  const [inquiryForm, setInquiryForm] = useState({
+    companyName: '',
+    contactName: '',
+    contactEmail: '',
+    contactPhone: '',
+    requestedPlan: 'Monthly Plan',
+    message: '',
+  });
+
+  useEffect(() => {
+    if (isDevPortal) return;
+    getDoc(doc(db, 'platform_config', 'support_contact'))
+      .then((snap) => {
+        if (snap.exists && snap.exists()) {
+          setProviderSupport({ ...DEFAULT_PROVIDER_SUPPORT, ...snap.data() });
+        }
+      })
+      .catch(() => {});
+    getDoc(doc(db, 'platform_config', 'subscription_plans'))
+      .then((snap) => {
+        if (snap.exists && snap.exists() && Array.isArray(snap.data()?.plans) && snap.data().plans.length > 0) {
+          setAvailablePlans(snap.data().plans);
+        }
+      })
+      .catch(() => {});
+  }, [isDevPortal]);
+
+  const handleSubmitInquiry = async (e) => {
+    e.preventDefault();
+    if (!inquiryForm.companyName.trim() || !inquiryForm.contactName.trim() || !inquiryForm.contactEmail.trim()) {
+      return showToast('Required Fields', 'Please enter your Company Name, Contact Name, and Email Address.', 'warning');
+    }
+    setSubmittingInquiry(true);
+    try {
+      await addDoc(collection(db, 'customer_inquiries'), {
+        type: 'Subscription Inquiry',
+        source: 'Login Page (/login)',
+        companyId: '',
+        companyName: inquiryForm.companyName.trim(),
+        contactName: inquiryForm.contactName.trim(),
+        contactEmail: inquiryForm.contactEmail.trim().toLowerCase(),
+        contactPhone: inquiryForm.contactPhone.trim(),
+        requestedPlan: inquiryForm.requestedPlan || 'Monthly Plan',
+        message: inquiryForm.message.trim() || `Interested in subscribing to ${inquiryForm.requestedPlan}.`,
+        status: 'New',
+        createdAtMs: Date.now(),
+        createdAt: serverTimestamp(),
+      });
+      setInquirySent(true);
+      showToast('Inquiry Submitted', 'The SUBAI System Provider will contact you shortly to discuss your plan and activate your company account.', 'success');
+    } catch (err) {
+      showToast('Could Not Submit Online', `Please email ${providerSupport.email} or call ${providerSupport.phone} directly.`, 'warning');
+    } finally {
+      setSubmittingInquiry(false);
+    }
+  };
 
   // ── Handle Admin Sign In ──
   const handleLogin = async (e) => {
@@ -572,8 +643,169 @@ export default function Login({ onLogin, currentUser, onLogout, portalMode = 'co
               )}
             </div>
           </div>
+
+          {!isDevPortal && (
+            <div style={{ marginTop: 12, textAlign: 'center' }}>
+              <button
+                type="button"
+                onClick={() => { setInquirySent(false); setSupportModal(true); }}
+                style={{
+                  width: '100%',
+                  padding: '9px 12px',
+                  borderRadius: 9,
+                  border: '1px solid #BFDBFE',
+                  background: '#EFF6FF',
+                  color: '#1D4ED8',
+                  fontSize: 12.5,
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 7,
+                }}
+              >
+                <HelpCircle size={15} /> Subscribe Your Company / Contact System Provider
+              </button>
+            </div>
+          )}
         </div>
       </div>
+
+      {/* Contact System Provider & Subscription Inquiry Modal */}
+      {supportModal && (
+        <div style={{
+          position: 'fixed', inset: 0, background: 'rgba(15, 23, 42, 0.72)', backdropFilter: 'blur(3px)',
+          display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 9999, padding: 16,
+        }}>
+          <div style={{
+            width: '100%', maxWidth: 500, maxHeight: '90vh', overflowY: 'auto',
+            background: '#FFFFFF', borderRadius: 18, padding: 24, boxShadow: '0 24px 60px rgba(0,0,0,0.35)',
+          }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 14 }}>
+              <div>
+                <h3 style={{ margin: 0, fontSize: 18, fontWeight: 800, color: '#0F172A' }}>
+                  Contact System Provider
+                </h3>
+                <p style={{ margin: '3px 0 0', fontSize: 12.5, color: '#64748B' }}>
+                  Subscriptions &amp; company accounts are activated directly by {providerSupport.providerName}.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSupportModal(false)}
+                style={{ border: 'none', background: '#F1F5F9', borderRadius: 8, width: 32, height: 32, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#475569' }}
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            {/* Direct Contact Channels */}
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginBottom: 14 }}>
+              <a href={`mailto:${providerSupport.email}`} style={{ textDecoration: 'none', padding: '10px 12px', borderRadius: 10, background: '#F8FAFC', border: '1px solid #E2E8F0', display: 'flex', alignItems: 'center', gap: 8 }}>
+                <Mail size={16} color="#1E5ADB" />
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ fontSize: 10, fontWeight: 700, color: '#64748B', textTransform: 'uppercase' }}>Email Support</div>
+                  <div style={{ fontSize: 12, fontWeight: 700, color: '#1E5ADB', overflow: 'hidden', textOverflow: 'ellipsis' }}>{providerSupport.email}</div>
+                </div>
+              </a>
+              <a href={`tel:${providerSupport.phone}`} style={{ textDecoration: 'none', padding: '10px 12px', borderRadius: 10, background: '#F8FAFC', border: '1px solid #E2E8F0', display: 'flex', alignItems: 'center', gap: 8 }}>
+                <Phone size={16} color="#16A34A" />
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ fontSize: 10, fontWeight: 700, color: '#64748B', textTransform: 'uppercase' }}>Contact Number</div>
+                  <div style={{ fontSize: 12, fontWeight: 700, color: '#0F172A' }}>{providerSupport.phone}</div>
+                </div>
+              </a>
+            </div>
+            <div style={{ fontSize: 11.5, color: '#475569', background: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: 8, padding: '8px 12px', marginBottom: 16, display: 'flex', alignItems: 'center', gap: 7 }}>
+              <Clock size={14} color="#64748B" /> <span><strong>Support Hours:</strong> {providerSupport.businessHours}</span>
+            </div>
+
+            {inquirySent ? (
+              <div style={{ textAlign: 'center', padding: '20px 12px', background: '#F0FDF4', border: '1px solid #BBF7D0', borderRadius: 12 }}>
+                <CheckCircle2 size={36} color="#16A34A" style={{ marginBottom: 8 }} />
+                <div style={{ fontSize: 15, fontWeight: 800, color: '#166534' }}>Subscription Inquiry Received!</div>
+                <p style={{ fontSize: 12.5, color: '#15803D', margin: '6px 0 14px' }}>
+                  Our team will reach out to <strong>{inquiryForm.contactEmail}</strong> to finalize your subscription plan and activate your Company Admin Portal.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setSupportModal(false)}
+                  style={{ padding: '8px 18px', borderRadius: 8, border: 'none', background: '#16A34A', color: '#FFFFFF', fontWeight: 700, fontSize: 12.5, cursor: 'pointer' }}
+                >
+                  Done
+                </button>
+              </div>
+            ) : (
+              <form onSubmit={handleSubmitInquiry} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <div style={{ fontSize: 13, fontWeight: 800, color: '#0F172A' }}>Subscription Inquiry Form</div>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                  <input
+                    required
+                    value={inquiryForm.companyName}
+                    onChange={(e) => setInquiryForm({ ...inquiryForm, companyName: e.target.value })}
+                    placeholder="Company Name *"
+                    style={{ padding: '9px 11px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 12.5 }}
+                  />
+                  <input
+                    required
+                    value={inquiryForm.contactName}
+                    onChange={(e) => setInquiryForm({ ...inquiryForm, contactName: e.target.value })}
+                    placeholder="Your Full Name *"
+                    style={{ padding: '9px 11px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 12.5 }}
+                  />
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                  <input
+                    type="email"
+                    required
+                    value={inquiryForm.contactEmail}
+                    onChange={(e) => setInquiryForm({ ...inquiryForm, contactEmail: e.target.value })}
+                    placeholder="Work Email *"
+                    style={{ padding: '9px 11px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 12.5 }}
+                  />
+                  <input
+                    value={inquiryForm.contactPhone}
+                    onChange={(e) => setInquiryForm({ ...inquiryForm, contactPhone: e.target.value })}
+                    placeholder="Phone Number"
+                    style={{ padding: '9px 11px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 12.5 }}
+                  />
+                </div>
+                <select
+                  value={inquiryForm.requestedPlan}
+                  onChange={(e) => setInquiryForm({ ...inquiryForm, requestedPlan: e.target.value })}
+                  style={{ padding: '9px 11px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 12.5, background: '#FFFFFF' }}
+                >
+                  {availablePlans.map((p) => (
+                    <option key={p.id || p.name} value={p.name || p.id}>
+                      {p.name || p.id} {p.priceLabel ? `(${p.priceLabel})` : ''}
+                    </option>
+                  ))}
+                </select>
+                <textarea
+                  rows={3}
+                  value={inquiryForm.message}
+                  onChange={(e) => setInquiryForm({ ...inquiryForm, message: e.target.value })}
+                  placeholder="Tell us about your team size, number of sites, or questions..."
+                  style={{ padding: '9px 11px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 12.5, fontFamily: 'inherit', resize: 'vertical' }}
+                />
+                <button
+                  type="submit"
+                  disabled={submittingInquiry}
+                  style={{
+                    padding: '10px 16px', borderRadius: 9, border: 'none',
+                    background: '#1D4ED8', color: '#FFFFFF', fontWeight: 700, fontSize: 13,
+                    cursor: submittingInquiry ? 'not-allowed' : 'pointer',
+                    display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 7,
+                  }}
+                >
+                  <Send size={14} /> {submittingInquiry ? 'Sending Inquiry...' : 'Submit Subscription Inquiry'}
+                </button>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Footer copyright */}
       <div className="subai-login-footer" style={{ position: 'absolute', bottom: 16, textAlign: 'center', width: '100%', color: '#64748B', fontSize: 12, fontWeight: 500, zIndex: 10 }}>

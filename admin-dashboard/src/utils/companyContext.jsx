@@ -157,7 +157,12 @@ export function CompanyProvider({ user, children }) {
     address = '',
     ownerName = '',
     ownerEmail = '',
-    plan = 'Business',
+    plan = 'Monthly Plan',
+    planLabel = '',
+    billingCycle = 'Monthly',
+    planPrice = 0,
+    subscriptionStartDate = '',
+    subscriptionEndDate = '',
     subscriptionStatus = 'Active',
     status = 'Active',
     maxEmployees = 100,
@@ -166,6 +171,12 @@ export function CompanyProvider({ user, children }) {
     const cleanName = (name || '').trim();
     if (!cleanName) throw new Error('Company name is required.');
     const cleanCode = (code || cleanName.replace(/[^A-Za-z0-9]/g, '').slice(0, 8).toUpperCase() || 'COMP').trim().toUpperCase();
+    const todayIso = new Date().toISOString().split('T')[0];
+    const defaultEnd = (() => {
+      const dt = new Date();
+      dt.setDate(dt.getDate() + 30);
+      return dt.toISOString().split('T')[0];
+    })();
     const record = {
       name: cleanName,
       code: cleanCode,
@@ -173,7 +184,12 @@ export function CompanyProvider({ user, children }) {
       address: (address || '').trim(),
       ownerName: (ownerName || '').trim(),
       ownerEmail: (ownerEmail || '').trim().toLowerCase(),
-      plan: plan || 'Business',
+      plan: plan || 'Monthly Plan',
+      planLabel: (planLabel || plan || 'Monthly Plan').trim(),
+      billingCycle: billingCycle || 'Monthly',
+      planPrice: Number(planPrice) || 0,
+      subscriptionStartDate: subscriptionStartDate || todayIso,
+      subscriptionEndDate: subscriptionEndDate || defaultEnd,
       subscriptionStatus: subscriptionStatus || (status === 'Active' ? 'Active' : status),
       status: status || 'Active',
       maxEmployees: Number(maxEmployees) || 100,

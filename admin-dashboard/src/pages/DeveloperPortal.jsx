@@ -3,10 +3,10 @@ import { useNavigate } from 'react-router-dom';
 import {
   Building2, ShieldCheck, Plus, Edit2, Trash2, X, Search,
   CheckCircle2, Users, Eye, EyeOff, KeyRound, Globe, UserPlus,
-  CreditCard, Power, PauseCircle, Check, Activity, Briefcase, Upload, Image as ImageIcon, Smartphone, Download, ExternalLink
+  CreditCard, Power, PauseCircle, Check, Activity, Briefcase, Upload, Image as ImageIcon, Smartphone, Download, ExternalLink, RefreshCw, Calendar
 } from 'lucide-react';
 import {
-  db, collection, onSnapshot, setDoc, updateDoc, deleteDoc, doc, query, serverTimestamp,
+  db, collection, onSnapshot, addDoc, setDoc, updateDoc, deleteDoc, doc, query, serverTimestamp,
   registerAdminUser, recordSystemActivityLog, syncUserProfileForSecurityRules
 } from '../firebase';
 import { showToast, showConfirmDelete } from '../utils/toast';
@@ -18,6 +18,15 @@ import {
   isCompanyAdmin,
 } from '../utils/roles';
 import { useCompany, DEFAULT_COMPANY_ID, SUBSCRIPTION_PLANS } from '../utils/companyContext';
+import DeveloperSubscriptionPanels from '../components/DeveloperSubscriptionPanels';
+import {
+  DEFAULT_PROVIDER_SUPPORT,
+  DEFAULT_SUBSCRIPTION_PLANS,
+  computeSubscriptionSummary,
+  toIsoDateString,
+  addDaysToIsoDate,
+  formatLongDate,
+} from '../utils/subscriptionUtils';
 import {
   sanitizeNameInput,
   sanitizeIntegerInput,
@@ -87,13 +96,35 @@ export default function DeveloperPortal() {
     address: '',
     ownerName: '',
     ownerEmail: '',
-    plan: 'Business',
+    plan: 'Monthly Plan',
+    subscriptionStartDate: toIsoDateString(new Date()),
+    subscriptionEndDate: addDaysToIsoDate(toIsoDateString(new Date()), 30),
     subscriptionStatus: 'Active',
     status: 'Active',
-    maxEmployees: 100,
+    maxEmployees: 50,
     logoUrl: null,
     createAdminAccount: true,
     adminPassword: '',
+  });
+
+  // Subscription Plans, Payments, Inquiries & Support Contact live state
+  const [subscriptionPlans, setSubscriptionPlans] = useState(DEFAULT_SUBSCRIPTION_PLANS);
+  const [payments, setPayments] = useState([]);
+  const [inquiries, setInquiries] = useState([]);
+  const [providerSupport, setProviderSupport] = useState(DEFAULT_PROVIDER_SUPPORT);
+
+  // Extend Subscription Modal
+  const [extendModal, setExtendModal] = useState(false);
+  const [extendTarget, setExtendTarget] = useState(null);
+  const [extending, setExtending] = useState(false);
+  const [extendForm, setExtendForm] = useState({
+    plan: 'Monthly Plan',
+    addDays: 30,
+    newEndDate: '',
+    logPayment: true,
+    amount: 2500,
+    paymentMethod: 'GCash',
+    referenceNo: '',
   });
 
   const compressCompanyLogo = (file, maxWidth = 360, maxHeight = 110, mimeType = 'image/png', quality = 0.85) => {
@@ -194,10 +225,52 @@ export default function DeveloperPortal() {
       },
       () => {}
     );
+    const unsubPlans = onSnapshot(
+      doc(db, 'platform_config', 'subscription_plans'),
+      (snap) => {
+        if (snap.exists && snap.exists() && Array.isArray(snap.data()?.plans) && snap.data().plans.length > 0) {
+          setSubscriptionPlans(snap.data().plans);
+        }
+      },
+      () => {}
+    );
+    const unsubSupport = onSnapshot(
+      doc(db, 'platform_config', 'support_contact'),
+      (snap) => {
+        if (snap.exists && snap.exists()) {
+          setProviderSupport({ ...DEFAULT_PROVIDER_SUPPORT, ...snap.data() });
+        }
+      },
+      () => {}
+    );
+    const unsubPayments = onSnapshot(
+      query(collection(db, 'subscription_payments')),
+      (snap) => {
+        const list = snap.docs
+          .map((d) => ({ id: d.id, ...d.data() }))
+          .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+        setPayments(list);
+      },
+      () => {}
+    );
+    const unsubInquiries = onSnapshot(
+      query(collection(db, 'customer_inquiries')),
+      (snap) => {
+        const list = snap.docs
+          .map((d) => ({ id: d.id, ...d.data() }))
+          .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+        setInquiries(list);
+      },
+      () => {}
+    );
     return () => {
       unsubUsers();
       unsubEmployees();
       unsubApk();
+      unsubPlans();
+      unsubSupport();
+      unsubPayments();
+      unsubInquiries();
     };
   }, []);
 
@@ -302,16 +375,20 @@ export default function DeveloperPortal() {
     setEditingCompanyId(null);
     setShowOwnerPass(false);
     if (companyLogoInputRef.current) companyLogoInputRef.current.value = '';
+    const defaultPlan = subscriptionPlans[0] || DEFAULT_SUBSCRIPTION_PLANS[0];
+    const startIso = toIsoDateString(new Date());
     setCompanyForm({
       name: '',
       industry: '',
       address: '',
       ownerName: '',
       ownerEmail: '',
-      plan: 'Business',
+      plan: defaultPlan.name || defaultPlan.id || 'Monthly Plan',
+      subscriptionStartDate: startIso,
+      subscriptionEndDate: addDaysToIsoDate(startIso, Number(defaultPlan.durationDays) || 30),
       subscriptionStatus: 'Active',
       status: 'Active',
-      maxEmployees: 100,
+      maxEmployees: Number(defaultPlan.maxEmployees) || 50,
       logoUrl: null,
       createAdminAccount: true,
       adminPassword: '',
@@ -323,13 +400,17 @@ export default function DeveloperPortal() {
     setEditingCompanyId(comp.id);
     setShowOwnerPass(false);
     if (companyLogoInputRef.current) companyLogoInputRef.current.value = '';
+    const startIso = toIsoDateString(comp.subscriptionStartDate || comp.createdAt) || toIsoDateString(new Date());
+    const endIso = toIsoDateString(comp.subscriptionEndDate) || addDaysToIsoDate(startIso, 30);
     setCompanyForm({
       name: comp.name || '',
       industry: comp.industry || '',
       address: comp.address || '',
       ownerName: comp.ownerName || '',
       ownerEmail: comp.ownerEmail || '',
-      plan: comp.plan || 'Business',
+      plan: comp.planLabel || comp.plan || 'Monthly Plan',
+      subscriptionStartDate: startIso,
+      subscriptionEndDate: endIso,
       subscriptionStatus: comp.subscriptionStatus || (comp.status === 'Active' ? 'Active' : comp.status || 'Active'),
       status: comp.status || 'Active',
       maxEmployees: comp.maxEmployees || 100,
@@ -338,6 +419,90 @@ export default function DeveloperPortal() {
       adminPassword: '',
     });
     setCompanyModal(true);
+  };
+
+  const openExtendSubscription = (comp) => {
+    const todayIso = toIsoDateString(new Date());
+    const curEnd = toIsoDateString(comp.subscriptionEndDate);
+    const baseIso = curEnd && curEnd >= todayIso ? curEnd : todayIso;
+    const matchedPlan = subscriptionPlans.find(
+      (p) => String(p.name || p.id).toLowerCase() === String(comp.planLabel || comp.plan || '').toLowerCase()
+    ) || subscriptionPlans[0] || DEFAULT_SUBSCRIPTION_PLANS[0];
+    const days = Number(matchedPlan?.durationDays) || 30;
+    setExtendTarget(comp);
+    setExtendForm({
+      plan: matchedPlan?.name || matchedPlan?.id || comp.plan || 'Monthly Plan',
+      addDays: days,
+      newEndDate: addDaysToIsoDate(baseIso, days),
+      logPayment: true,
+      amount: Number(matchedPlan?.price) || 2500,
+      paymentMethod: 'GCash',
+      referenceNo: '',
+    });
+    setExtendModal(true);
+  };
+
+  const handleConfirmExtend = async () => {
+    if (!extendTarget) return;
+    if (!extendForm.newEndDate) {
+      return showToast('Validation Error', 'Please select a new expiration date.', 'error');
+    }
+    setExtending(true);
+    try {
+      const todayIso = toIsoDateString(new Date());
+      const startIso = toIsoDateString(extendTarget.subscriptionStartDate) || todayIso;
+      const matchedPlan = subscriptionPlans.find(
+        (p) => String(p.name || p.id) === String(extendForm.plan)
+      );
+      await updateCompany(extendTarget.id, {
+        plan: extendForm.plan,
+        planLabel: extendForm.plan,
+        maxEmployees: matchedPlan?.maxEmployees || extendTarget.maxEmployees || 100,
+        subscriptionStartDate: startIso,
+        subscriptionEndDate: extendForm.newEndDate,
+        subscriptionStatus: 'Active',
+        status: 'Active',
+        lastPaymentDate: todayIso,
+      });
+
+      if (extendForm.logPayment) {
+        await addDoc(collection(db, 'subscription_payments'), {
+          companyId: extendTarget.id,
+          companyName: extendTarget.name,
+          planName: extendForm.plan,
+          amount: Number(extendForm.amount) || 0,
+          currency: 'PHP',
+          paymentMethod: extendForm.paymentMethod || 'GCash',
+          referenceNo: extendForm.referenceNo.trim(),
+          paymentDate: todayIso,
+          billingPeriod: `${formatLongDate(todayIso)} – ${formatLongDate(extendForm.newEndDate)}`,
+          status: 'Paid',
+          recordedBy: currentUser?.email || 'developer@subai.com',
+          createdAtMs: Date.now(),
+          createdAt: serverTimestamp(),
+        }).catch(() => {});
+      }
+
+      await recordSystemActivityLog({
+        action: `Extended subscription for "${extendTarget.name}" (${extendForm.plan}) until ${formatLongDate(extendForm.newEndDate)}`,
+        module: 'System',
+        status: 'Success',
+        user: currentUser?.email || 'developer@subai.com',
+        companyId: extendTarget.id,
+      }).catch(() => {});
+
+      showToast(
+        'Subscription Extended',
+        `${extendTarget.name} is now Active until ${formatLongDate(extendForm.newEndDate)}.`,
+        'success'
+      );
+      setExtendModal(false);
+      setExtendTarget(null);
+    } catch (err) {
+      showToast('Extend Failed', err.message || 'Could not extend subscription.', 'error');
+    } finally {
+      setExtending(false);
+    }
   };
 
   const handleSaveCompany = async () => {
@@ -378,15 +543,24 @@ export default function DeveloperPortal() {
 
     setSavingCompany(true);
     try {
-      const selectedPlan = SUBSCRIPTION_PLANS.find((p) => p.id === companyForm.plan) || SUBSCRIPTION_PLANS[1];
+      const selectedPlan = subscriptionPlans.find(
+        (p) => String(p.name || p.id) === String(companyForm.plan)
+      ) || SUBSCRIPTION_PLANS.find((p) => p.id === companyForm.plan);
+      const startIso = companyForm.subscriptionStartDate || toIsoDateString(new Date());
+      const endIso = companyForm.subscriptionEndDate || addDaysToIsoDate(startIso, Number(selectedPlan?.durationDays) || 30);
       const payload = {
         name: companyForm.name.trim(),
         industry: companyForm.industry.trim(),
         address: companyForm.address.trim(),
         ownerName: companyForm.ownerName.trim(),
         ownerEmail: cleanOwnerEmail,
-        plan: selectedPlan.id,
-        maxEmployees: Number(companyForm.maxEmployees) || selectedPlan.maxEmployees,
+        plan: companyForm.plan || selectedPlan?.name || selectedPlan?.id || 'Monthly Plan',
+        planLabel: companyForm.plan || selectedPlan?.name || selectedPlan?.label || 'Monthly Plan',
+        billingCycle: selectedPlan?.billingCycle || 'Monthly',
+        planPrice: Number(selectedPlan?.price) || 0,
+        subscriptionStartDate: startIso,
+        subscriptionEndDate: endIso,
+        maxEmployees: Number(companyForm.maxEmployees) || selectedPlan?.maxEmployees || 100,
         subscriptionStatus: companyForm.subscriptionStatus || (companyForm.status === 'Active' ? 'Active' : companyForm.status),
         status: companyForm.status || 'Active',
         logoUrl: companyForm.logoUrl || null,
@@ -871,7 +1045,8 @@ export default function DeveloperPortal() {
                   const compStaff = allUsers.filter((u) => !isDeveloper(u) && !isCompanyAdmin(u) && (u.companyId || DEFAULT_COMPANY_ID) === comp.id).length;
                   const status = comp.status || 'Active';
                   const st = COMPANY_STATUS_STYLE[status] || COMPANY_STATUS_STYLE.Active;
-                  const planName = comp.plan || 'Business';
+                  const subInfo = computeSubscriptionSummary(comp);
+                  const planName = subInfo.planName;
                   const planStyle = PLAN_BADGE_STYLE[planName] || PLAN_BADGE_STYLE.Business;
 
                   return (
@@ -916,8 +1091,16 @@ export default function DeveloperPortal() {
                           <CreditCard size={11} /> {planName}
                         </span>
                         <div style={{ fontSize: 11, color: '#64748B', marginTop: 3 }}>
-                          Sub: <strong>{comp.subscriptionStatus || status}</strong> &bull; Max {comp.maxEmployees || 100} emp
+                          <strong style={{ color: subInfo.isExpired ? '#DC2626' : subInfo.isExpiringSoon ? '#D97706' : '#059669' }}>
+                            {subInfo.daysLeftLabel}
+                          </strong>
+                          {' '}• Max {comp.maxEmployees || 100} emp
                         </div>
+                        {subInfo.endDateIso && (
+                          <div style={{ fontSize: 10.5, color: '#64748B', marginTop: 2 }}>
+                            {subInfo.startDateLabel} → {subInfo.endDateLabel}
+                          </div>
+                        )}
                       </td>
                       <td style={{ padding: '12px 14px' }}>
                         <div style={{ fontWeight: 800, color: '#0F172A', fontSize: 12 }}>
@@ -966,6 +1149,18 @@ export default function DeveloperPortal() {
                           ) : null}
 
                           <button
+                            onClick={() => openExtendSubscription(comp)}
+                            title="Extend or Renew Subscription"
+                            style={{
+                              display: 'inline-flex', alignItems: 'center', gap: 4, padding: '5px 9px',
+                              borderRadius: 6, border: '1px solid #A7F3D0', background: '#F0FDF4',
+                              color: '#166534', fontSize: 11, fontWeight: 700, cursor: 'pointer'
+                            }}
+                          >
+                            <RefreshCw size={11} /> Extend
+                          </button>
+
+                          <button
                             onClick={() => openProvisionAdmin(comp.id)}
                             title="Add Company Admin for this company"
                             style={{
@@ -1003,6 +1198,17 @@ export default function DeveloperPortal() {
           </table>
         </div>
       </div>
+
+      {/* SECTION 1B: Subscription Plans, Payments Ledger, Customer Inquiries & Provider Support Contact */}
+      <DeveloperSubscriptionPanels
+        companies={companies}
+        plans={subscriptionPlans}
+        payments={payments}
+        inquiries={inquiries}
+        providerSupport={providerSupport}
+        currentUser={currentUser}
+        onExtendCompany={openExtendSubscription}
+      />
 
       {/* SECTION 2: Company Admin Approval & Accounts */}
       <div style={cardStyle}>
@@ -1339,19 +1545,46 @@ export default function DeveloperPortal() {
                 <select
                   value={companyForm.plan}
                   onChange={(e) => {
-                    const p = SUBSCRIPTION_PLANS.find((item) => item.id === e.target.value);
+                    const p = subscriptionPlans.find((item) => String(item.name || item.id) === e.target.value);
+                    const startIso = companyForm.subscriptionStartDate || toIsoDateString(new Date());
                     setCompanyForm({
                       ...companyForm,
                       plan: e.target.value,
-                      maxEmployees: p ? p.maxEmployees : companyForm.maxEmployees,
+                      maxEmployees: p?.maxEmployees ? Number(p.maxEmployees) : companyForm.maxEmployees,
+                      subscriptionEndDate: p?.durationDays ? addDaysToIsoDate(startIso, Number(p.durationDays)) : companyForm.subscriptionEndDate,
                     });
                   }}
                   style={{ width: '100%', padding: '9px 12px', borderRadius: 8, border: '1px solid #E5E7EB', fontSize: 13, background: '#FFFFFF', fontWeight: 600, boxSizing: 'border-box' }}
                 >
-                  {SUBSCRIPTION_PLANS.map((p) => (
-                    <option key={p.id} value={p.id}>{p.label} ({p.priceLabel})</option>
+                  {subscriptionPlans.map((p) => (
+                    <option key={p.id || p.name} value={p.name || p.id}>
+                      {p.name || p.id} {p.priceLabel ? `(${p.priceLabel})` : ''}
+                    </option>
                   ))}
+                  {!subscriptionPlans.some((p) => String(p.name || p.id) === String(companyForm.plan)) && companyForm.plan && (
+                    <option value={companyForm.plan}>{companyForm.plan}</option>
+                  )}
                 </select>
+              </div>
+
+              <div>
+                <label style={{ fontSize: 12, fontWeight: 700, color: '#374151', display: 'block', marginBottom: 5 }}>Subscription Start Date</label>
+                <input
+                  type="date"
+                  value={companyForm.subscriptionStartDate}
+                  onChange={(e) => setCompanyForm({ ...companyForm, subscriptionStartDate: e.target.value })}
+                  style={{ width: '100%', padding: '9px 12px', borderRadius: 8, border: '1px solid #E5E7EB', fontSize: 13, boxSizing: 'border-box' }}
+                />
+              </div>
+
+              <div>
+                <label style={{ fontSize: 12, fontWeight: 700, color: '#374151', display: 'block', marginBottom: 5 }}>Subscription Expiration Date</label>
+                <input
+                  type="date"
+                  value={companyForm.subscriptionEndDate}
+                  onChange={(e) => setCompanyForm({ ...companyForm, subscriptionEndDate: e.target.value })}
+                  style={{ width: '100%', padding: '9px 12px', borderRadius: 8, border: '1px solid #E5E7EB', fontSize: 13, boxSizing: 'border-box' }}
+                />
               </div>
 
               <div>
@@ -1468,6 +1701,130 @@ export default function DeveloperPortal() {
               </button>
               <button onClick={handleSaveCompany} disabled={savingCompany} style={{ flex: 1, padding: '10px 14px', borderRadius: 8, border: 'none', background: '#0EA5E9', color: '#FFFFFF', cursor: 'pointer', fontWeight: 700, fontSize: 13 }}>
                 {savingCompany ? 'Saving...' : editingCompanyId ? 'Save Company Changes' : 'Register Company'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Extend Subscription Modal */}
+      {extendModal && extendTarget && (
+        <div style={{ position: 'fixed', inset: 0, background: 'rgba(15, 23, 42, 0.65)', backdropFilter: 'blur(2px)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 9999, padding: '24px 16px' }}>
+          <div className="responsive-modal-card" style={{ background: '#FFFFFF', borderRadius: 16, padding: 24, width: 480, maxWidth: '95vw', maxHeight: '88vh', overflowY: 'auto', boxShadow: '0 20px 60px rgba(0,0,0,0.22)', border: '1px solid #E2E8F0' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+              <div>
+                <h3 style={{ margin: 0, fontSize: 17, fontWeight: 800, color: '#0F172A' }}>Extend Subscription</h3>
+                <p style={{ margin: '2px 0 0', fontSize: 12, color: '#64748B' }}>{extendTarget.name}</p>
+              </div>
+              <button onClick={() => setExtendModal(false)} style={{ border: 'none', background: 'none', cursor: 'pointer', color: '#64748B' }}><X size={18} /></button>
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div>
+                <label style={{ fontSize: 12, fontWeight: 700, color: '#374151', display: 'block', marginBottom: 5 }}>Plan</label>
+                <select
+                  value={extendForm.plan}
+                  onChange={(e) => {
+                    const p = subscriptionPlans.find((item) => String(item.name || item.id) === e.target.value);
+                    const todayIso = toIsoDateString(new Date());
+                    const curEnd = toIsoDateString(extendTarget.subscriptionEndDate);
+                    const baseIso = curEnd && curEnd >= todayIso ? curEnd : todayIso;
+                    const d = Number(p?.durationDays) || 30;
+                    setExtendForm({
+                      ...extendForm,
+                      plan: e.target.value,
+                      addDays: d,
+                      newEndDate: addDaysToIsoDate(baseIso, d),
+                      amount: p?.price !== undefined ? Number(p.price) : extendForm.amount,
+                    });
+                  }}
+                  style={{ width: '100%', padding: '9px 12px', borderRadius: 8, border: '1px solid #E5E7EB', fontSize: 13 }}
+                >
+                  {subscriptionPlans.map((p) => (
+                    <option key={p.id || p.name} value={p.name || p.id}>
+                      {p.name || p.id} {p.priceLabel ? `(${p.priceLabel})` : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label style={{ fontSize: 12, fontWeight: 700, color: '#374151', display: 'block', marginBottom: 5 }}>Quick Extension</label>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  {[
+                    { label: '+30 Days', days: 30 },
+                    { label: '+90 Days', days: 90 },
+                    { label: '+365 Days', days: 365 },
+                  ].map((preset) => (
+                    <button
+                      key={preset.days}
+                      type="button"
+                      onClick={() => {
+                        const todayIso = toIsoDateString(new Date());
+                        const curEnd = toIsoDateString(extendTarget.subscriptionEndDate);
+                        const baseIso = curEnd && curEnd >= todayIso ? curEnd : todayIso;
+                        setExtendForm({ ...extendForm, addDays: preset.days, newEndDate: addDaysToIsoDate(baseIso, preset.days) });
+                      }}
+                      style={{
+                        flex: 1, padding: '7px 10px', borderRadius: 8, fontSize: 12, fontWeight: 700, cursor: 'pointer',
+                        border: extendForm.addDays === preset.days ? '1.5px solid #059669' : '1px solid #CBD5E1',
+                        background: extendForm.addDays === preset.days ? '#ECFDF5' : '#FFFFFF',
+                        color: extendForm.addDays === preset.days ? '#065F46' : '#334155',
+                      }}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label style={{ fontSize: 12, fontWeight: 700, color: '#374151', display: 'block', marginBottom: 5 }}>New Expiration Date *</label>
+                <input
+                  type="date"
+                  value={extendForm.newEndDate}
+                  onChange={(e) => setExtendForm({ ...extendForm, newEndDate: e.target.value })}
+                  style={{ width: '100%', padding: '9px 12px', borderRadius: 8, border: '1px solid #E5E7EB', fontSize: 13, boxSizing: 'border-box' }}
+                />
+              </div>
+
+              <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5, fontWeight: 700, color: '#065F46', cursor: 'pointer', marginTop: 4 }}>
+                <input
+                  type="checkbox"
+                  checked={extendForm.logPayment}
+                  onChange={(e) => setExtendForm({ ...extendForm, logPayment: e.target.checked })}
+                  style={{ width: 15, height: 15, accentColor: '#059669' }}
+                />
+                Also log external payment in Payments Ledger
+              </label>
+
+              {extendForm.logPayment && (
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, padding: 12, borderRadius: 10, background: '#F8FAFC', border: '1px solid #E2E8F0' }}>
+                  <div>
+                    <label style={{ fontSize: 11.5, fontWeight: 700, color: '#374151', display: 'block', marginBottom: 4 }}>Amount (PHP)</label>
+                    <input type="number" min="0" value={extendForm.amount} onChange={(e) => setExtendForm({ ...extendForm, amount: e.target.value })} style={{ width: '100%', padding: '8px 10px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 13, boxSizing: 'border-box' }} />
+                  </div>
+                  <div>
+                    <label style={{ fontSize: 11.5, fontWeight: 700, color: '#374151', display: 'block', marginBottom: 4 }}>Method</label>
+                    <select value={extendForm.paymentMethod} onChange={(e) => setExtendForm({ ...extendForm, paymentMethod: e.target.value })} style={{ width: '100%', padding: '8px 10px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 13 }}>
+                      <option value="GCash">GCash</option>
+                      <option value="Bank Transfer">Bank Transfer</option>
+                      <option value="Maya">Maya</option>
+                      <option value="Cash">Cash</option>
+                    </select>
+                  </div>
+                  <div style={{ gridColumn: '1 / -1' }}>
+                    <label style={{ fontSize: 11.5, fontWeight: 700, color: '#374151', display: 'block', marginBottom: 4 }}>Reference No. (Optional)</label>
+                    <input value={extendForm.referenceNo} onChange={(e) => setExtendForm({ ...extendForm, referenceNo: e.target.value })} placeholder="e.g. GCASH-123456" style={{ width: '100%', padding: '8px 10px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 13, boxSizing: 'border-box' }} />
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div style={{ display: 'flex', gap: 10, marginTop: 18 }}>
+              <button onClick={() => setExtendModal(false)} disabled={extending} style={{ flex: 1, padding: '10px', borderRadius: 8, border: '1px solid #E5E7EB', background: '#FFFFFF', fontWeight: 600, cursor: 'pointer' }}>Cancel</button>
+              <button onClick={handleConfirmExtend} disabled={extending} style={{ flex: 1, padding: '10px', borderRadius: 8, border: 'none', background: '#059669', color: '#FFFFFF', fontWeight: 700, cursor: 'pointer' }}>
+                {extending ? 'Extending...' : 'Confirm & Activate'}
               </button>
             </div>
           </div>
