@@ -786,6 +786,7 @@ export default function HomeScreen({ navigation, route, user: propUser }) {
 
     const getTs = (x) => {
       if (!x) return 0;
+      if (typeof x.assignmentVersion === 'number' && x.assignmentVersion > 0) return x.assignmentVersion;
       if (typeof x.updatedAt === 'number') return x.updatedAt;
       if (typeof x.createdAt === 'number') return x.createdAt;
       if (x.createdAt?.toDate) return x.createdAt.toDate().getTime();
@@ -903,6 +904,16 @@ export default function HomeScreen({ navigation, route, user: propUser }) {
       });
     };
 
+    const calcDistMeters = (lat1, lon1, lat2, lon2) => {
+      if (lat1 == null || lon1 == null || lat2 == null || lon2 == null) return null;
+      const toRad = (deg) => (deg * Math.PI) / 180;
+      const R = 6371000;
+      const dLat = toRad(Number(lat2) - Number(lat1));
+      const dLon = toRad(Number(lon2) - Number(lon1));
+      const a = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(Number(lat1))) * Math.cos(toRad(Number(lat2))) * Math.sin(dLon / 2) ** 2;
+      return Math.round(R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)));
+    };
+
     const isFixedEmp = Boolean(
       emp && (
         emp.workType === 'Fixed Site Employee' ||
@@ -922,6 +933,20 @@ export default function HomeScreen({ navigation, route, user: propUser }) {
       } else if (latestAsg.site || latestAsg.siteName) {
         addSiteItem(latestAsg.site || latestAsg.siteName, latestAsg);
       }
+    }
+
+    // Sort multi-site assignments by nearest site first when employee GPS coordinates are known
+    const curLat = locationLogService.lastKnownCoords?.latitude ?? emp?.lat ?? emp?.latitude ?? null;
+    const curLng = locationLogService.lastKnownCoords?.longitude ?? emp?.lng ?? emp?.longitude ?? null;
+    if (gatheredSites.length > 1 && curLat != null && curLng != null) {
+      gatheredSites.forEach((item) => {
+        item.distanceMeters = calcDistMeters(curLat, curLng, item.latitude, item.longitude);
+      });
+      gatheredSites.sort((a, b) => {
+        const da = a.distanceMeters ?? Number.MAX_SAFE_INTEGER;
+        const dbVal = b.distanceMeters ?? Number.MAX_SAFE_INTEGER;
+        return da - dbVal;
+      });
     }
 
     // 2. Fallback for Fixed Site Employees without an explicit Assignment doc today: use profile site
@@ -2476,8 +2501,12 @@ export default function HomeScreen({ navigation, route, user: propUser }) {
                             {siteItem.siteName}
                           </Text>
                           {assignedSitesList.length > 1 && (
-                            <View style={{ backgroundColor: '#EEF2FF', paddingHorizontal: 6, paddingVertical: 1, borderRadius: 6 }}>
-                              <Text style={{ fontSize: 9, fontWeight: '700', color: '#4F46E5' }}>Site {idx + 1}</Text>
+                            <View style={{ backgroundColor: idx === 0 && siteItem.distanceMeters != null ? '#DCFCE7' : '#EEF2FF', paddingHorizontal: 6, paddingVertical: 1, borderRadius: 6 }}>
+                              <Text style={{ fontSize: 9, fontWeight: '700', color: idx === 0 && siteItem.distanceMeters != null ? '#166534' : '#4F46E5' }}>
+                                {siteItem.distanceMeters != null
+                                  ? `${idx === 0 ? 'Nearest • ' : ''}${siteItem.distanceMeters >= 1000 ? `${(siteItem.distanceMeters / 1000).toFixed(1)} km` : `${siteItem.distanceMeters}m`}`
+                                  : `Site ${idx + 1}`}
+                              </Text>
                             </View>
                           )}
                           {isCheckedIn && !isCheckedOut && visitState === 'Arrived' && (

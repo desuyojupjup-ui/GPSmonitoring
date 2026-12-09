@@ -216,13 +216,9 @@ export default function TasksScreen({ navigation, route, user: propUser }) {
       );
       let data = cleanDocs.filter(a => isAssignmentForEmployee(a, emp, emailToUse, currentUserName));
 
-      // Loose fallback: if data is empty, check if any clean document matches employee site, name, or email
+      // Loose fallback: if data is empty, check if any clean document matches employee name or email (never steal another employee's assignment by site name)
       if (data.length === 0) {
         const looseMatches = cleanDocs.filter(a => {
-          const asgSite = (a.site || a.siteName || '').trim().toLowerCase();
-          const empSite = (emp?.assignedSite || emp?.site || '').trim().toLowerCase();
-          if (asgSite && empSite && (asgSite === empSite || asgSite.includes(empSite) || empSite.includes(asgSite))) return true;
-
           const aName = (a.employeeName || a.empName || a.assignedTo || '').toLowerCase();
           const eName = (emp?.name || currentUserName || '').toLowerCase();
           if (aName && eName && (aName.includes(eName) || eName.includes(aName))) return true;

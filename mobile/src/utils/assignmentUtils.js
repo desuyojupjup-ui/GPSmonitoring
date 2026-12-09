@@ -543,8 +543,10 @@ export function isAssignmentForEmployee(asg, empData, userEmail, userName) {
     }
   }
 
-  // ── 7. Assigned site match ──────────────────────────────────────────────────
-  if (empData?.assignedSite && empData.assignedSite !== 'Unassigned' && empData.assignedSite !== 'None') {
+  // ── 7. Assigned site match (ONLY if the assignment has NO explicit owner identity) ──
+  // Never steal another employee's assignment just because two employees share a site name (e.g., SM Mabolo)!
+  const hasExplicitOwner = Boolean(asgUid || asgId || asgEmail || asgName);
+  if (!hasExplicitOwner && empData?.assignedSite && empData.assignedSite !== 'Unassigned' && empData.assignedSite !== 'None') {
     const asgSite = (asg.site || asg.siteName || '').trim().toLowerCase();
     const empSite = empData.assignedSite.trim().toLowerCase();
     if (asgSite && empSite && (asgSite === empSite || asgSite.includes(empSite) || empSite.includes(asgSite))) {
