@@ -2,10 +2,10 @@ import React, { useState, useCallback, useEffect, useRef } from 'react';
 import { useLocation } from 'react-router-dom';
 import { Search, Plus, Edit2, Trash2, X, ClipboardList, Clock, CheckCircle, XCircle, AlertTriangle, PieChart as PieIcon, BarChart3, Activity, Calendar, Sun, Moon, ShieldAlert, User, Building2, IdCard, Truck, MapPin, ArrowRight } from 'lucide-react';
 import Swal from 'sweetalert2';
-import { db, collection, onSnapshot, addDoc, updateDoc, deleteDoc, doc, setDoc, query, getDocs } from '../firebase';
+import { db, collection, onSnapshot, addDoc, updateDoc, deleteDoc, doc, setDoc, query, getDocs, syncFirestoreServerClock } from '../firebase';
 import { showToast, showConfirmDelete } from '../utils/toast';
 import { useCompany, DEFAULT_COMPANY_ID } from '../utils/companyContext';
-import { isEmployeeOnline, observeEmployeeHeartbeats } from '../utils/statusUtils';
+import { isEmployeeOnline, observeEmployeeHeartbeats, mergeDuplicateEmployeeRecords, isServerClockSynced } from '../utils/statusUtils';
 import { sanitizeIntegerInput, blockLettersKeyDown } from '../utils/inputValidation';
 import { ResponsiveContainer, PieChart, Pie, Cell, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid } from 'recharts';
 
@@ -349,11 +349,33 @@ export function getAssignmentAttendanceInfo(asg, attendanceList = []) {
   const asgDateStr = extractDateString(asg.assignDate || asg.scheduleDate || asg.date || asg.assignmentDate) ||
     (dateObj ? `${dateObj.year}-${String(dateObj.month + 1).padStart(2, '0')}-${String(dateObj.day).padStart(2, '0')}` : '');
 
+  const asgVersionMs = Number(asg.assignmentVersion || asg.createdAt || 0) || 0;
+  const parseAttMs = (val) => {
+    if (!val) return 0;
+    if (typeof val === 'number') return val;
+    if (typeof val?.toDate === 'function') { try { return val.toDate().getTime(); } catch (_) { return 0; } }
+    if (typeof val?.seconds === 'number') return val.seconds * 1000;
+    const p = new Date(val).getTime();
+    return isNaN(p) ? 0 : p;
+  };
+
   const matchingRecords = attendanceList.filter(att => {
     if (!matchesAssignmentEmployee(asg, att)) return false;
+    // Never attribute an attendance record explicitly tied to a DIFFERENT assignment doc
+    if (att.assignmentId && asg.id && String(att.assignmentId) !== String(asg.id)) return false;
     if (asgDateStr) {
       const attDateStr = extractDateString(att.date || att.checkInDate || att.timeIn || att.checkIn || att.check_in || att.timestamp || att.createdAt);
       if (attDateStr && attDateStr !== asgDateStr) return false;
+    }
+    // If an earlier shift on the same day was already checked out BEFORE this new/edited assignment was scheduled, ignore it
+    if (asgVersionMs > 0) {
+      const stLower = (att.status || '').toString().trim().toLowerCase();
+      const recHasOut = Boolean(att.timeOut || att.checkOut || att.check_out || att.out) || stLower === 'completed' || stLower === 'late checkout' || stLower === 'checked out';
+      if (recHasOut) {
+        const outMs = parseAttMs(att.actualCheckOut || att.timeOut || att.checkOut || att.check_out || att.updatedAt || att.createdAt);
+        if (outMs > 0 && outMs < asgVersionMs) return false;
+        if (att.assignmentVersion && Number(att.assignmentVersion) < asgVersionMs) return false;
+      }
     }
     return true;
   });
@@ -500,20 +522,28 @@ export function resolveAssignmentStatus(asg, attendanceList = [], now = new Date
   return 'Active';
 }
 
-export function resolveLiveAssignmentStatus(asg, attendanceList = [], employeesList = [], now = new Date()) {
+export function resolveLiveAssignmentStatus(asg, attendanceList = [], employeesList = [], customNow = null) {
   if (!asg) return 'Offline';
+  const hasExplicitNow = customNow instanceof Date && !isNaN(customNow.getTime());
+  const effectiveNow = hasExplicitNow ? customNow : new Date();
   const rawLower = (asg.status || '').toString().trim().toLowerCase();
   const attInfo = getAssignmentAttendanceInfo(asg, attendanceList);
 
-  const sitesList = Array.isArray(asg.assignedSites) ? asg.assignedSites.filter(Boolean) : [];
-  const completedSitesList = Array.isArray(asg.completedSites) ? asg.completedSites.filter(Boolean) : [];
-  const allSitesDone = sitesList.length > 0 && completedSitesList.length >= sitesList.length;
+  const sitesList = Array.isArray(asg.assignedSites)
+    ? asg.assignedSites.map(s => String(s || '').trim()).filter(Boolean)
+    : (asg.site ? String(asg.site).split(',').map(s => s.trim()).filter(Boolean) : []);
+  const completedSitesSet = new Set(
+    (Array.isArray(asg.completedSites) ? asg.completedSites : [])
+      .map(s => String(s || '').trim().toLowerCase())
+      .filter(Boolean)
+  );
+  const allSitesDone = sitesList.length > 0 && sitesList.every(s => completedSitesSet.has(s.toLowerCase()));
 
   if (rawLower === 'completed' || allSitesDone || (attInfo.hasCheckIn && attInfo.hasCheckOut)) {
     return 'Completed';
   }
 
-  if (isAssignmentUpcoming(asg, now)) {
+  if (isAssignmentUpcoming(asg, effectiveNow)) {
     return 'Upcoming';
   }
 
@@ -532,9 +562,9 @@ export function resolveLiveAssignmentStatus(asg, attendanceList = [], employeesL
       })
     : null;
 
-  const empOnline = matchedEmp ? isEmployeeOnline(matchedEmp, now.getTime()) : false;
+  const empOnline = matchedEmp ? isEmployeeOnline(matchedEmp, hasExplicitNow ? effectiveNow.getTime() : undefined) : false;
 
-  if (isAssignmentEnded(asg, now)) {
+  if (isAssignmentEnded(asg, effectiveNow)) {
     if (attInfo.hasCheckIn && !attInfo.hasCheckOut && empOnline) {
       return 'Online';
     }
@@ -659,7 +689,15 @@ export default function Assignments() {
 
       const qEmp = query(collection(db, 'employees'));
       const unsubEmp = onSnapshot(qEmp, (snapshot) => {
-        const list = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
+        const rawList = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
+        const empByEmail = new Map();
+        rawList.forEach(item => {
+          if (!item) return;
+          const key = (item.email || item.empEmail || item.id || '').trim().toLowerCase();
+          if (!key) return;
+          empByEmail.set(key, empByEmail.has(key) ? mergeDuplicateEmployeeRecords(empByEmail.get(key), item) : item);
+        });
+        const list = Array.from(empByEmail.values());
         observeEmployeeHeartbeats(list);
         setRawEmployees(list);
       });
@@ -694,8 +732,16 @@ export default function Assignments() {
 
   const [tick, setTick] = useState(0);
   useEffect(() => {
+    if (!isServerClockSynced()) {
+      syncFirestoreServerClock().catch(() => {});
+    }
     const timer = setInterval(() => setTick(t => t + 1), 30000);
-    return () => clearInterval(timer);
+    const onClockSync = () => setTick(t => t + 1);
+    window.addEventListener('subai_server_clock_synced', onClockSync);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('subai_server_clock_synced', onClockSync);
+    };
   }, []);
 
   const dataRef = useRef(data);
@@ -1070,18 +1116,31 @@ export default function Assignments() {
         ? { pct: dayShiftPct, label: 'Day Shift', color: '#F59E0B' }
         : { pct: customShiftPct, label: 'Flexible', color: '#10B981' };
 
-  const filtered = data.filter(d => {
-    const isFixedRow = isFixedEmployeeAssignment(d, employees);
-    if (categoryFilter === 'Fixed Site Employee' && !isFixedRow) return false;
-    if (categoryFilter === 'Mobile Field Employee' && isFixedRow) return false;
-    const q = search.toLowerCase();
-    return (
-      (d.empName || '').toLowerCase().includes(q) ||
-      (d.site || '').toLowerCase().includes(q) ||
-      (isFixedRow ? 'fixed site' : 'mobile field').includes(q) ||
-      (resolveLiveAssignmentStatus(d, attendance, employees) || '').toLowerCase().includes(q)
-    );
-  });
+  const filtered = data
+    .filter(d => {
+      const isFixedRow = isFixedEmployeeAssignment(d, employees);
+      if (categoryFilter === 'Fixed Site Employee' && !isFixedRow) return false;
+      if (categoryFilter === 'Mobile Field Employee' && isFixedRow) return false;
+      const q = search.toLowerCase();
+      return (
+        (d.empName || '').toLowerCase().includes(q) ||
+        (d.site || '').toLowerCase().includes(q) ||
+        (isFixedRow ? 'fixed site' : 'mobile field').includes(q) ||
+        (resolveLiveAssignmentStatus(d, attendance, employees) || '').toLowerCase().includes(q)
+      );
+    })
+    .slice()
+    .sort((a, b) => {
+      // Show Online & Upcoming & newest scheduled dates first, pushing older Completed shifts below
+      const rank = { Online: 0, Upcoming: 1, Offline: 2, Completed: 3 };
+      const ra = rank[resolveLiveAssignmentStatus(a, attendance, employees)] ?? 2;
+      const rb = rank[resolveLiveAssignmentStatus(b, attendance, employees)] ?? 2;
+      if (ra !== rb) return ra - rb;
+      const da = extractDateString(a.assignDate || a.scheduleDate || a.date) || '';
+      const dbStr = extractDateString(b.assignDate || b.scheduleDate || b.date) || '';
+      if (da !== dbStr) return dbStr.localeCompare(da);
+      return Number(b.assignmentVersion || b.updatedAt || b.createdAt || 0) - Number(a.assignmentVersion || a.updatedAt || a.createdAt || 0);
+    });
 
   // Pagination metrics
   const totalItems = filtered.length;
@@ -1212,9 +1271,18 @@ export default function Assignments() {
     const existingLegs = Array.isArray(row.routeTravelTimes) && row.routeTravelTimes.length > 0
       ? row.routeTravelTimes
       : buildRouteLegs(sitesArray, [], Number(row.estimatedTravelTimeMinutes) || 30);
+    const {
+      status: _oldStatus,
+      completedSites: _oldCompletedSites,
+      siteVisits: _oldSiteVisits,
+      completedAt: _oldCompletedAt,
+      hasCheckIn: _oldHasCheckIn,
+      hasCheckOut: _oldHasCheckOut,
+      ...cleanRow
+    } = row;
     setForm({
       ...EMPTY,
-      ...row,
+      ...cleanRow,
       workType: isFixedRow ? 'Fixed Site Employee' : 'Mobile Field Employee',
       assignedSites: sitesArray,
       site: isFixedRow ? (sitesArray[0] || row.site || '') : (row.site || sitesArray.join(', ')),
@@ -1517,7 +1585,17 @@ export default function Assignments() {
         : [];
 
       const nowTs = Date.now();
-      const { priority: _removedPriority, travelGracePeriodMinutes: _removedGrace, ...cleanFormFields } = form;
+      const {
+        priority: _removedPriority,
+        travelGracePeriodMinutes: _removedGrace,
+        completedSites: _removedCompletedSites,
+        siteVisits: _removedSiteVisits,
+        completedAt: _removedCompletedAt,
+        hasCheckIn: _removedCheckIn,
+        hasCheckOut: _removedCheckOut,
+        status: _removedStatus,
+        ...cleanFormFields
+      } = form;
       const finalForm = stampCompany({
         ...cleanFormFields,
         companyId: empToUpdate?.companyId || form.companyId || undefined,
@@ -1556,7 +1634,11 @@ export default function Assignments() {
         shift: computedShift,
         shiftTime: computedShift,
         status: computedStatus,
-        ...(isRescheduledActive ? { hasCheckIn: false, hasCheckOut: false } : {}),
+        completedSites: [],
+        siteVisits: [],
+        completedAt: null,
+        hasCheckIn: false,
+        hasCheckOut: false,
         assignmentVersion: nowTs,
         updatedAt: nowTs,
       });
@@ -1597,6 +1679,7 @@ export default function Assignments() {
       }
 
       if (editId) {
+        syncedAsgStatusRef.current.delete(editId);
         await setDoc(doc(db, 'Assignments', editId), finalForm, { merge: true });
         await setDoc(doc(db, 'assignments', editId), { ...finalForm, id: editId, assignmentId: editId }, { merge: true }).catch(() => {});
         showToast(
@@ -1623,8 +1706,12 @@ export default function Assignments() {
       }
 
       // Sync site assignment & workType directly to matching employee profile in Firestore
-      // (Supports seamless one-step Fixed <-> Mobile switching without editing Employees page)
+      // Always clear stale Completed / Checked Out flags on BOTH new and edited assignments!
       if (empToUpdate?.id) {
+        const empStLower = String(empToUpdate.status || '').trim().toLowerCase();
+        const resetStaleStatus = (empStLower === 'completed' || empStLower === 'checked out')
+          ? { status: isEmployeeOnline(empToUpdate) ? 'Online' : 'Offline' }
+          : {};
         const empUpdateData = isFixedAssignment
           ? {
               workType: 'Fixed Site Employee',
@@ -1634,6 +1721,7 @@ export default function Assignments() {
               assignedSites: assignedSitesList,
               assignedDestinations: [],
               destinationSchedule: [],
+              completedSites: [],
               travelStatus: null,
               geofenceRadius,
               locationSyncInterval,
@@ -1643,9 +1731,13 @@ export default function Assignments() {
               shiftTime: computedShift,
               workDays: effectiveWorkDays,
               schedule: `${computedShift} (${effectiveWorkDays.join(', ')})`,
+              lastCheckOut: null,
+              lastCheckOutAssignmentId: null,
+              lastCheckOutAssignmentVersion: null,
+              attendanceStatus: 'Assigned',
+              ...resetStaleStatus,
               assignmentUpdatedAt: nowTs,
               updatedAt: nowTs,
-              ...(isRescheduledActive ? { lastCheckOut: null, attendanceStatus: 'Assigned' } : {}),
             }
           : {
               workType: 'Mobile Field Employee',
@@ -1656,6 +1748,7 @@ export default function Assignments() {
               assignedSites: assignedSitesList,
               assignedDestinations: assignedSitesList,
               destinationSchedule,
+              completedSites: [],
               routeTravelTimes: configuredRouteLegs,
               geofenceRadius,
               locationSyncInterval,
@@ -1667,9 +1760,13 @@ export default function Assignments() {
               shiftTime: computedShift,
               workDays: [],
               schedule: computedShift,
+              lastCheckOut: null,
+              lastCheckOutAssignmentId: null,
+              lastCheckOutAssignmentVersion: null,
+              attendanceStatus: 'Assigned',
+              ...resetStaleStatus,
               assignmentUpdatedAt: nowTs,
               updatedAt: nowTs,
-              ...(isRescheduledActive ? { lastCheckOut: null, attendanceStatus: 'Assigned' } : {}),
             };
         await updateDoc(doc(db, 'employees', empToUpdate.id), empUpdateData).catch(console.warn);
       }

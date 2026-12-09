@@ -42,8 +42,7 @@ service cloud.firestore {
     }
 
     function pActive(p) {
-      return !('status' in p) || p.status == null || p.status == '' ||
-        (p.status is string && p.status.lower() == 'active');
+      return p.get('status', 'Active') in ['Active', 'active', 'ACTIVE', '', null];
     }
 
     // ONLY System Provider Developer operates the Developer Portal across companies
@@ -90,9 +89,12 @@ service cloud.firestore {
       return strLower(p, 'email');
     }
 
+    function pMapPerm(p, permKey) {
+      return ('permissions' in p) && (p.permissions is map) && p.permissions.get(permKey, false) == true;
+    }
+
     function pPerm(p, permKey) {
-      return pIsDev(p) || pIsAdmin(p) ||
-        (pIsStaff(p) && ('permissions' in p) && (p.permissions is map) && p.permissions.get(permKey, false) == true);
+      return pIsDev(p) || pIsAdmin(p) || (pIsStaff(p) && pMapPerm(p, permKey));
     }
 
     // Document-level company check for single-doc writes (safely handles missing/null/empty companyId)
@@ -102,22 +104,22 @@ service cloud.firestore {
 
     function pIsEmployeeSelf(hasP, p, empDocId, data) {
       return isAuthenticated() && (
-        (hasP && pIsEmp(p) && pSameCompanyDoc(p, data) && (
+        (hasP && pIsEmp(p) && docCompany(data) == pCompany(p) && (
           empDocId == p.get('employeeId', '__none__') ||
           data.get('uid', '') == request.auth.uid ||
           (strLower(data, 'email') != '' && strLower(data, 'email') == pEmailLower(p))
         )) ||
         (authEmailLower() != '__no_auth_email__' &&
           strLower(data, 'email') == authEmailLower() &&
-          (!hasP || pSameCompanyDoc(p, data))) ||
+          (!hasP || docCompany(data) == pCompany(p))) ||
         (data.get('uid', '') == request.auth.uid &&
-          (!hasP || pSameCompanyDoc(p, data)))
+          (!hasP || docCompany(data) == pCompany(p)))
       );
     }
 
     function pIsOwnEmployeeData(hasP, p, data) {
       return isAuthenticated() && (
-        (hasP && pIsEmp(p) && pSameCompanyDoc(p, data) && (
+        (hasP && pIsEmp(p) && docCompany(data) == pCompany(p) && (
           data.get('employeeId', '') == p.get('employeeId', '__none__') ||
           data.get('employeeDocId', '') == p.get('employeeId', '__none__') ||
           data.get('employee_id', '') == p.get('employeeId', '__none__') ||
@@ -126,7 +128,7 @@ service cloud.firestore {
           (strLower(data, 'employeeEmail') != '' && strLower(data, 'employeeEmail') == pEmailLower(p))
         )) ||
         (authEmailLower() != '__no_auth_email__' &&
-          (!hasP || pSameCompanyDoc(p, data)) &&
+          (!hasP || docCompany(data) == pCompany(p)) &&
           (
             strLower(data, 'email') == authEmailLower() ||
             strLower(data, 'employeeEmail') == authEmailLower() ||
@@ -170,7 +172,11 @@ service cloud.firestore {
       let p = hasP ? getProfile() : {};
       return hasP && (
         pIsDev(p) ||
-        (resource.data.companyId == pCompany(p) && ((allowEmp && pIsEmp(p)) || pPerm(p, k1) || pPerm(p, k2)))
+        (resource.data.companyId == pCompany(p) && (
+          (allowEmp && pIsEmp(p)) ||
+          pIsAdmin(p) ||
+          (pIsStaff(p) && (pMapPerm(p, k1) || pMapPerm(p, k2)))
+        ))
       );
     }
 
@@ -179,7 +185,11 @@ service cloud.firestore {
       let p = hasP ? getProfile() : {};
       return hasP && (
         pIsDev(p) ||
-        (resource.data.companyId == pCompany(p) && ((allowEmp && pIsEmp(p)) || pPerm(p, k1) || pPerm(p, k2) || pPerm(p, k3)))
+        (resource.data.companyId == pCompany(p) && (
+          (allowEmp && pIsEmp(p)) ||
+          pIsAdmin(p) ||
+          (pIsStaff(p) && (pMapPerm(p, k1) || pMapPerm(p, k2) || pMapPerm(p, k3)))
+        ))
       );
     }
 
@@ -188,7 +198,11 @@ service cloud.firestore {
       let p = hasP ? getProfile() : {};
       return hasP && (
         pIsDev(p) ||
-        (resource.data.companyId == pCompany(p) && ((allowEmp && pIsEmp(p)) || pPerm(p, k1) || pPerm(p, k2) || pPerm(p, k3) || pPerm(p, k4)))
+        (resource.data.companyId == pCompany(p) && (
+          (allowEmp && pIsEmp(p)) ||
+          pIsAdmin(p) ||
+          (pIsStaff(p) && (pMapPerm(p, k1) || pMapPerm(p, k2) || pMapPerm(p, k3) || pMapPerm(p, k4)))
+        ))
       );
     }
 
@@ -197,7 +211,11 @@ service cloud.firestore {
       let p = hasP ? getProfile() : {};
       return hasP && (
         pIsDev(p) ||
-        (resource.data.companyId == pCompany(p) && ((allowEmp && pIsEmp(p)) || pPerm(p, k1) || pPerm(p, k2) || pPerm(p, k3) || pPerm(p, k4) || pPerm(p, k5)))
+        (resource.data.companyId == pCompany(p) && (
+          (allowEmp && pIsEmp(p)) ||
+          pIsAdmin(p) ||
+          (pIsStaff(p) && (pMapPerm(p, k1) || pMapPerm(p, k2) || pMapPerm(p, k3) || pMapPerm(p, k4) || pMapPerm(p, k5)))
+        ))
       );
     }
 
@@ -222,30 +240,36 @@ service cloud.firestore {
     function canCreatePermOrOwnEmp(permKey) {
       let hasP = hasProfile();
       let p = hasP ? getProfile() : {};
-      return (hasP && (pIsDev(p) || (pSameCompanyDoc(p, request.resource.data) && pPerm(p, permKey)))) ||
-        pIsOwnEmployeeData(hasP, p, request.resource.data);
+      return (hasP && pIsDev(p)) ||
+        pIsOwnEmployeeData(hasP, p, request.resource.data) ||
+        (hasP && pSameCompanyDoc(p, request.resource.data) && pPerm(p, permKey));
     }
 
     function canUpdatePermOrOwnEmp(permKey) {
       let hasP = hasProfile();
       let p = hasP ? getProfile() : {};
-      return (hasP && (pIsDev(p) || (pSameCompanyDoc(p, resource.data) && pSameCompanyDoc(p, request.resource.data) && pPerm(p, permKey)))) ||
+      return (hasP && pIsDev(p)) ||
         (pIsOwnEmployeeData(hasP, p, resource.data) &&
-          docCompany(request.resource.data) == docCompany(resource.data));
+          docCompany(request.resource.data) == docCompany(resource.data)) ||
+        (hasP && pSameCompanyDoc(p, resource.data) && pSameCompanyDoc(p, request.resource.data) && pPerm(p, permKey));
     }
 
     function canCreatePerm2OrOwnEmp(k1, k2) {
       let hasP = hasProfile();
       let p = hasP ? getProfile() : {};
-      return (hasP && (pIsDev(p) || (pSameCompanyDoc(p, request.resource.data) && (pPerm(p, k1) || pPerm(p, k2))))) ||
-        pIsOwnEmployeeData(hasP, p, request.resource.data);
+      return (hasP && pIsDev(p)) ||
+        pIsOwnEmployeeData(hasP, p, request.resource.data) ||
+        (hasP && pSameCompanyDoc(p, request.resource.data) && (
+          pIsAdmin(p) || (pIsStaff(p) && (pMapPerm(p, k1) || pMapPerm(p, k2)))
+        ));
     }
 
     function canCreateStaffOrOwnEmp() {
       let hasP = hasProfile();
       let p = hasP ? getProfile() : {};
-      return (hasP && (pIsDev(p) || (pSameCompanyDoc(p, request.resource.data) && pIsStaff(p)))) ||
-        pIsOwnEmployeeData(hasP, p, request.resource.data);
+      return (hasP && pIsDev(p)) ||
+        pIsOwnEmployeeData(hasP, p, request.resource.data) ||
+        (hasP && pSameCompanyDoc(p, request.resource.data) && pIsStaff(p));
     }
 
     function canManageTelemetry(permKey) {
@@ -270,14 +294,17 @@ service cloud.firestore {
         resource.data.email == p.get('email', '__none__') ||
         (resource.data.companyId == pCompany(p) && (
           pIsEmp(p) ||
-          pPerm(p, 'employees') ||
-          pPerm(p, 'dashboard') ||
-          pPerm(p, 'assignments') ||
-          pPerm(p, 'attendance') ||
-          pPerm(p, 'live_monitoring') ||
-          pPerm(p, 'facial_verification') ||
-          pPerm(p, 'anomaly_detection') ||
-          pPerm(p, 'reports')
+          pIsAdmin(p) ||
+          (pIsStaff(p) && (
+            pMapPerm(p, 'employees') ||
+            pMapPerm(p, 'dashboard') ||
+            pMapPerm(p, 'assignments') ||
+            pMapPerm(p, 'attendance') ||
+            pMapPerm(p, 'live_monitoring') ||
+            pMapPerm(p, 'facial_verification') ||
+            pMapPerm(p, 'anomaly_detection') ||
+            pMapPerm(p, 'reports')
+          ))
         ))
       );
     }
@@ -285,16 +312,20 @@ service cloud.firestore {
     function canUpdateEmployee(employeeId) {
       let hasP = hasProfile();
       let p = hasP ? getProfile() : {};
-      let dev = hasP && pIsDev(p);
-      let staffAllowed = hasP && pSameCompanyDoc(p, resource.data) && pSameCompanyDoc(p, request.resource.data) && (
-        pPerm(p, 'employees') ||
-        pPerm(p, 'assignments') ||
-        pPerm(p, 'live_monitoring') ||
-        pPerm(p, 'facial_verification')
+      return isAuthenticated() && (
+        (hasP && pIsDev(p)) ||
+        (pIsEmployeeSelf(hasP, p, employeeId, resource.data) &&
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['companyId', 'role', 'idNum'])) ||
+        (hasP && pSameCompanyDoc(p, resource.data) && pSameCompanyDoc(p, request.resource.data) && (
+          pIsAdmin(p) ||
+          (pIsStaff(p) && (
+            pMapPerm(p, 'employees') ||
+            pMapPerm(p, 'assignments') ||
+            pMapPerm(p, 'live_monitoring') ||
+            pMapPerm(p, 'facial_verification')
+          ))
+        ))
       );
-      let selfAllowed = pIsEmployeeSelf(hasP, p, employeeId, resource.data) &&
-        !request.resource.data.diff(resource.data).affectedKeys().hasAny(['companyId', 'role', 'idNum']);
-      return isAuthenticated() && (dev || staffAllowed || selfAllowed);
     }
 
     // ── Auth Profile Mapping (synced on Portal & Mobile login) ─────────────
@@ -575,10 +606,12 @@ service cloud.firestore {
     function canUpdateNotification() {
       let hasP = hasProfile();
       let p = hasP ? getProfile() : {};
-      return (hasP && (pIsDev(p) || (pSameCompanyDoc(p, resource.data) && pSameCompanyDoc(p, request.resource.data) &&
-        (pPerm(p, 'notifications') || pPerm(p, 'dashboard'))))) ||
+      return (hasP && pIsDev(p)) ||
         (pIsOwnEmployeeData(hasP, p, resource.data) &&
-          docCompany(request.resource.data) == docCompany(resource.data));
+          docCompany(request.resource.data) == docCompany(resource.data)) ||
+        (hasP && pSameCompanyDoc(p, resource.data) && pSameCompanyDoc(p, request.resource.data) && (
+          pIsAdmin(p) || (pIsStaff(p) && (pMapPerm(p, 'notifications') || pMapPerm(p, 'dashboard')))
+        ));
     }
 
     match /notifications/{docId} {

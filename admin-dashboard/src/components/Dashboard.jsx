@@ -10,12 +10,12 @@ import {
   AreaChart, Area, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip,
   ResponsiveContainer, PieChart, Pie, Cell
 } from 'recharts';
-import { db, collection, onSnapshot, query, limit, doc, updateDoc, addDoc, serverTimestamp } from '../firebase';
+import { db, collection, onSnapshot, query, limit, doc, updateDoc, addDoc, serverTimestamp, syncFirestoreServerClock } from '../firebase';
 import { showToast } from '../utils/toast';
 import MapTracking from './MapTracking';
 import { resolveAssignmentStatus } from '../pages/Assignments';
 import { useCompany, DEFAULT_COMPANY_ID } from '../utils/companyContext';
-import { isEmployeeOnline, resolveEmployeeStatus, resolveEmployeeWorkType, isEmployeeOnSite, isEmployeeActiveOnShift } from '../utils/statusUtils';
+import { isEmployeeOnline, resolveEmployeeStatus, resolveEmployeeWorkType, isEmployeeOnSite, isEmployeeActiveOnShift, observeEmployeeHeartbeats, mergeDuplicateEmployeeRecords, isServerClockSynced } from '../utils/statusUtils';
 export { isEmployeeOnline, resolveEmployeeStatus, resolveEmployeeWorkType, isEmployeeOnSite, isEmployeeActiveOnShift };
 
 function GaugeRing({ pct, a, b }) {
@@ -630,11 +630,11 @@ function DashboardDrilldownModal({
       subtitle: 'Workforce currently off-duty, offline, or awaiting shift activation.',
       icon: WifiOff,
       color: '#F43F5E',
-      items: employees.filter(e => resolveEmployeeStatus(e) === 'Offline'),
+      items: employees.filter(e => resolveEmployeeStatus(e, sites, assignments, attendance) === 'Offline'),
       pills: [
-        { label: 'Offline Personnel', filterKey: 'All', value: employees.filter(e => resolveEmployeeStatus(e) === 'Offline').length, color: '#F43F5E' },
+        { label: 'Offline Personnel', filterKey: 'All', value: employees.filter(e => resolveEmployeeStatus(e, sites, assignments, attendance) === 'Offline').length, color: '#F43F5E' },
         { label: 'Total Roster', value: employees.length, color: '#64748B' },
-        { label: 'Offline Ratio', value: `${employees.length > 0 ? Math.round((employees.filter(e => resolveEmployeeStatus(e) === 'Offline').length / employees.length) * 100) : 0}%`, color: '#F43F5E' }
+        { label: 'Offline Ratio', value: `${employees.length > 0 ? Math.round((employees.filter(e => resolveEmployeeStatus(e, sites, assignments, attendance) === 'Offline').length / employees.length) * 100) : 0}%`, color: '#F43F5E' }
       ]
     },
     all_employees: {
@@ -647,7 +647,7 @@ function DashboardDrilldownModal({
         { label: 'Total Enrolled', filterKey: 'All', value: employees.length, color: '#6366F1' },
         { label: 'Fixed Site', value: employees.filter(e => resolveEmployeeWorkType(e, assignments) === 'Fixed Site Employee').length, color: '#7C3AED' },
         { label: 'Mobile Field', value: employees.filter(e => resolveEmployeeWorkType(e, assignments) === 'Mobile Field Employee').length, color: '#D97706' },
-        { label: 'On Duty', filterKey: 'On Duty', value: employees.filter(e => ['On Duty', 'On Site', 'In Transit'].includes(resolveEmployeeStatus(e))).length, color: '#10B981' }
+        { label: 'On Duty', filterKey: 'On Duty', value: employees.filter(e => ['On Duty', 'On Site', 'In Transit'].includes(resolveEmployeeStatus(e, sites, assignments, attendance))).length, color: '#10B981' }
       ]
     },
     on_site: {
@@ -1822,17 +1822,35 @@ export default function Dashboard() {
   const [drilldownType, setDrilldownType] = useState(null);
   const [focusedEmployee, setFocusedEmployee] = useState(null);
 
-  // Periodic ticker to re-evaluate presence/heartbeat every 10 seconds
+  // Periodic ticker to re-evaluate presence/heartbeat every 10 seconds + immediate clock-sync refresh
   const [tick, setTick] = useState(0);
   useEffect(() => {
+    if (!isServerClockSynced()) {
+      syncFirestoreServerClock().catch(() => {});
+    }
     const timer = setInterval(() => setTick(t => t + 1), 10000);
-    return () => clearInterval(timer);
+    const onClockSync = () => setTick(t => t + 1);
+    window.addEventListener('subai_server_clock_synced', onClockSync);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('subai_server_clock_synced', onClockSync);
+    };
   }, []);
 
   useEffect(() => {
     try {
       const unsubEmp = onSnapshot(query(collection(db, 'employees')), (snap) => {
-        setRawEmployees(snap.docs.map(d => ({ id: d.id, ...d.data() })));
+        const rawList = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+        const empByEmail = new Map();
+        rawList.forEach(item => {
+          if (!item) return;
+          const key = (item.email || item.empEmail || item.id || '').trim().toLowerCase();
+          if (!key) return;
+          empByEmail.set(key, empByEmail.has(key) ? mergeDuplicateEmployeeRecords(empByEmail.get(key), item) : item);
+        });
+        const list = Array.from(empByEmail.values());
+        observeEmployeeHeartbeats(list);
+        setRawEmployees(list);
       });
       const unsubSites = onSnapshot(query(collection(db, 'Sites')), (snap) => {
         setRawSites(snap.docs.map(d => ({ id: d.id, ...d.data() })));
@@ -1875,11 +1893,11 @@ export default function Dashboard() {
   const onSiteCount = onSiteEmployees.length;
 
   const offlineEmployees = useMemo(() => {
-    return employees.filter(e => resolveEmployeeStatus(e) === 'Offline');
-  }, [employees, tick]);
+    return employees.filter(e => resolveEmployeeStatus(e, sites, assignments, attendance) === 'Offline');
+  }, [employees, sites, assignments, attendance, tick]);
   const offlineCount = offlineEmployees.length;
 
-  const inTransitCount = employees.filter(e => resolveEmployeeStatus(e) === 'In Transit').length;
+  const inTransitCount = employees.filter(e => resolveEmployeeStatus(e, sites, assignments, attendance) === 'In Transit').length;
   const completedAssignments = assignments.filter(a => resolveAssignmentStatus(a, attendance) === 'Completed').length;
   
   // Geofence violations apply ONLY to online/active Fixed Site Employees (never Mobile Field Employees)

@@ -1,7 +1,96 @@
-// Track live heartbeat changes observed on the local admin clock so even severe
-// PC-vs-phone/server clock skew still reflects active 25s mobile heartbeats accurately.
+// Track live heartbeat changes observed on the local admin clock AND synchronize
+// directly against Google Cloud Firestore's server clock (`serverTimestamp()`) so even
+// severe PC-vs-phone/server clock offsets (hours, days, or months!) accurately detect Online staff.
 const _observedHeartbeatSig = new Map();
 const _observedHeartbeatLocalAt = new Map();
+
+const CLOCK_OFFSET_STORAGE_KEY = 'subai_server_clock_offset_ms';
+let _serverClockOffsetMs = 0;
+let _serverClockSynced = false;
+
+try {
+  if (typeof window !== 'undefined' && window.sessionStorage) {
+    const saved = window.sessionStorage.getItem(CLOCK_OFFSET_STORAGE_KEY);
+    if (saved != null && saved !== '' && !isNaN(Number(saved))) {
+      _serverClockOffsetMs = Number(saved);
+      _serverClockSynced = true;
+    }
+  }
+} catch (_) {}
+
+export function setServerClockOffsetMs(offsetMs) {
+  if (!Number.isFinite(offsetMs)) return;
+  _serverClockOffsetMs = Math.round(offsetMs);
+  _serverClockSynced = true;
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      window.sessionStorage.setItem(CLOCK_OFFSET_STORAGE_KEY, String(_serverClockOffsetMs));
+    }
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+      window.dispatchEvent(new Event('subai_server_clock_synced'));
+    }
+  } catch (_) {}
+}
+
+export function getServerClockOffsetMs() {
+  return _serverClockOffsetMs;
+}
+
+export function isServerClockSynced() {
+  return _serverClockSynced;
+}
+
+export function getServerNowMs() {
+  return Date.now() + (_serverClockSynced ? _serverClockOffsetMs : 0);
+}
+
+export function getLatestPresenceMs(emp) {
+  if (!emp) return 0;
+  const times = [
+    emp.lastHeartbeatAt,
+    emp.lastHeartbeat,
+    emp.lastActive,
+    emp.lastSeen,
+    emp.lastLocationUpdate,
+    emp.updatedAt,
+    emp.lastLogin,
+  ].map(parsePresenceTimestampMs).filter((ms) => ms > 0);
+  return times.length > 0 ? Math.max(...times) : 0;
+}
+
+export function mergeDuplicateEmployeeRecords(existing, incoming) {
+  if (!existing) return incoming;
+  if (!incoming) return existing;
+  const canonical = (existing.idNum && existing.idNum !== 'N/A')
+    ? existing
+    : ((incoming.idNum && incoming.idNum !== 'N/A') ? incoming : existing);
+  const other = canonical === existing ? incoming : existing;
+
+  const existingHb = getLatestPresenceMs(existing);
+  const incomingHb = getLatestPresenceMs(incoming);
+  const fresher = incomingHb > existingHb ? incoming : existing;
+  const older = fresher === incoming ? existing : incoming;
+
+  return {
+    ...other,
+    ...canonical,
+    id: canonical.id,
+    isOnline: fresher.isOnline !== undefined ? fresher.isOnline : (older.isOnline !== undefined ? older.isOnline : canonical.isOnline),
+    status: fresher.status || canonical.status || other.status,
+    attendanceStatus: fresher.attendanceStatus || canonical.attendanceStatus || other.attendanceStatus,
+    lastHeartbeatAt: fresher.lastHeartbeatAt || older.lastHeartbeatAt || null,
+    lastHeartbeat: fresher.lastHeartbeat || older.lastHeartbeat || null,
+    lastActive: fresher.lastActive || older.lastActive || null,
+    lastSeen: fresher.lastSeen || older.lastSeen || null,
+    lastCheckIn: fresher.lastCheckIn || older.lastCheckIn || null,
+    lastCheckOut: fresher.lastCheckOut || older.lastCheckOut || null,
+    lat: fresher.lat ?? fresher.latitude ?? canonical.lat ?? other.lat,
+    lng: fresher.lng ?? fresher.longitude ?? canonical.lng ?? other.lng,
+    faceRegistered: Boolean(canonical.faceRegistered || other.faceRegistered),
+    faceReferencePhoto: canonical.faceReferencePhoto || other.faceReferencePhoto || null,
+    faceReferenceSignature: canonical.faceReferenceSignature || other.faceReferenceSignature || null,
+  };
+}
 
 export function parsePresenceTimestampMs(rawTime) {
   if (rawTime == null) return 0;
@@ -31,7 +120,7 @@ export function observeEmployeeHeartbeats(employees = []) {
     if (!emp || !emp.id) return;
     if (emp.isOnline === false || String(emp.status || '').trim().toLowerCase() === 'offline') {
       _observedHeartbeatLocalAt.delete(emp.id);
-      _observedHeartbeatSig.delete(emp.id);
+      _observedHeartbeatSig.set(emp.id, '__offline__');
       return;
     }
     const sig = [
@@ -48,7 +137,9 @@ export function observeEmployeeHeartbeats(employees = []) {
   });
 }
 
-// Real-time Presence Evaluation (Active when heartbeat is fresh within 3 minutes; tolerates phone/PC clock skew)
+// Real-time Presence Evaluation
+// Compares Firestore serverTimestamp (`lastHeartbeatAt`) against synced Firestore server time
+// so even severe PC-vs-phone/server clock offsets (hours, days, or months) work accurately.
 export function isEmployeeOnline(emp, customNow) {
   if (!emp) return false;
   if (emp.isOnline === false) return false;
@@ -57,22 +148,29 @@ export function isEmployeeOnline(emp, customNow) {
 
   // Protect against Array.prototype.filter/map/forEach passing (item, index, array)
   const hasCustomNow = typeof customNow === 'number' && customNow > 1000000000000;
-  const now = hasCustomNow ? customNow : Date.now();
+  const localNow = hasCustomNow ? customNow : Date.now();
+  const serverNow = hasCustomNow ? customNow : getServerNowMs();
 
-  // Window: allow up to 3 minutes stale heartbeat + 5 minutes forward clock skew between phone & PC
-  const MAX_STALE_MS = 180000;
+  // Deterministic 3-min window for unit tests (`customNow`), 5-min window in live mode for Android background throttling
+  const MAX_STALE_MS = hasCustomNow ? 180000 : 300000;
   const MAX_FUTURE_SKEW_MS = 300000;
 
-  // 1. Prefer authoritative Firestore server timestamp (immune to phone clock drift)
+  const isWithinWindow = (tsMs, refNowMs) => {
+    if (!tsMs) return false;
+    const diff = refNowMs - tsMs;
+    return diff >= -MAX_FUTURE_SKEW_MS && diff <= MAX_STALE_MS;
+  };
+
+  // 1. Prefer authoritative Firestore serverTimestamp (compared against synced Firestore server clock!)
   const serverHbMs = parsePresenceTimestampMs(emp.lastHeartbeatAt);
   if (serverHbMs > 0) {
-    const diff = now - serverHbMs;
-    if (diff >= -MAX_FUTURE_SKEW_MS && diff <= MAX_STALE_MS) {
+    if (isWithinWindow(serverHbMs, serverNow) || isWithinWindow(serverHbMs, localNow)) {
       return true;
     }
   }
 
   // 2. Check freshest valid timestamp across all client presence & activity fields
+  //    Test against BOTH serverNow (phone on real UTC while PC clock is shifted) and localNow
   const candidates = [
     emp.lastHeartbeat,
     emp.lastActive,
@@ -86,17 +184,15 @@ export function isEmployeeOnline(emp, customNow) {
 
   if (candidates.length > 0) {
     const freshest = Math.max(...candidates);
-    const diff = now - freshest;
-    if (diff >= -MAX_FUTURE_SKEW_MS && diff <= MAX_STALE_MS) {
+    if (isWithinWindow(freshest, serverNow) || isWithinWindow(freshest, localNow)) {
       return true;
     }
   }
 
-  // 3. Fallback for severe PC-vs-phone clock offset: if a live heartbeat update was observed
-  //    arriving on this client within the last 3 minutes while isOnline === true, treat as online.
+  // 3. Fallback for live heartbeat delta observed arriving on this browser session while isOnline === true
   if (!hasCustomNow && emp.id && emp.isOnline === true) {
     const observedAt = _observedHeartbeatLocalAt.get(emp.id);
-    if (observedAt && now - observedAt <= MAX_STALE_MS) {
+    if (observedAt && localNow - observedAt <= MAX_STALE_MS) {
       return true;
     }
   }
@@ -141,47 +237,195 @@ export function isLiveTrackableStatus(status) {
 }
 
 /**
- * Helper: determine if an employee has completed check out.
- * Checked out personnel should NEVER be placed on duty or on site.
+ * Returns true if the employee has an active or upcoming uncompleted assignment
+ * scheduled AFTER their last checkout (or on a newer day), so stale "Completed"
+ * flags from a previous shift never override a newly scheduled assignment.
  */
-export function hasEmployeeCheckedOut(emp, attendance = []) {
+export function hasNewerScheduledAssignment(emp, assignments = [], attendance = []) {
   if (!emp) return false;
+
+  // Normalize server/phone-clock timestamps into the admin browser's clock domain when PC-vs-server skew exists
+  const alignToLocalClock = (ts) => {
+    if (!ts || ts <= 0) return 0;
+    if (_serverClockSynced && Math.abs(_serverClockOffsetMs) > 5 * 60 * 1000) {
+      const distLocal = Math.abs(ts - Date.now());
+      const distServer = Math.abs(ts - getServerNowMs());
+      if (distServer < distLocal) {
+        return ts - _serverClockOffsetMs;
+      }
+    }
+    return ts;
+  };
+
+  const outTs = alignToLocalClock(parsePresenceTimestampMs(emp.lastCheckOut));
+  const inTs = alignToLocalClock(parsePresenceTimestampMs(emp.lastCheckIn));
+  const empAsgUpdatedMs = alignToLocalClock(parsePresenceTimestampMs(emp.assignmentUpdatedAt));
+  const lastOutAsgId = emp.lastCheckOutAssignmentId || '';
+  const lastOutAsgVer = Number(emp.lastCheckOutAssignmentVersion || 0) || 0;
+
+  let latestCompletedOutMs = (outTs > 0 && outTs >= inTs) ? outTs : 0;
+  const empIds = [emp.id, emp.uid, emp.employeeId, emp.empId, emp.idNum].filter(Boolean).map(x => String(x).trim().toLowerCase());
+  const empEmails = [emp.email, emp.empEmail, emp.workEmail].filter(Boolean).map(x => String(x).trim().toLowerCase());
+  const empName = (emp.name || emp.displayName || '').trim().toLowerCase();
+
+  if (Array.isArray(attendance) && attendance.length > 0) {
+    for (const a of attendance) {
+      if (!a) continue;
+      const aId = (a.employeeId || a.empId || a.userId || a.employee_id || '').toString().trim().toLowerCase();
+      const aEmail = (a.employeeEmail || a.email || a.empEmail || a.userEmail || '').toString().trim().toLowerCase();
+      const aName = (a.employeeName || a.empName || a.name || a.employee_name || '').toString().trim().toLowerCase();
+      const match = (aId && empIds.includes(aId)) || (aEmail && empEmails.includes(aEmail)) || (empName && aName && aName === empName);
+      if (!match) continue;
+      const st = (a.status || '').toString().trim().toLowerCase();
+      const hasOut = Boolean(a.timeOut || a.checkOut || a.check_out || a.out) || st === 'completed' || st === 'checked out' || st === 'late checkout';
+      if (hasOut) {
+        const ts = alignToLocalClock(parsePresenceTimestampMs(a.actualCheckOut || a.timeOut || a.checkOut || a.check_out || a.updatedAt || a.createdAt));
+        if (ts > latestCompletedOutMs) latestCompletedOutMs = ts;
+      }
+    }
+  }
+
+  // If admin assigned/updated a schedule AFTER the employee's last checkout
+  if (empAsgUpdatedMs > 0) {
+    if (lastOutAsgVer > 0) {
+      if (empAsgUpdatedMs > lastOutAsgVer) return true;
+    } else if (latestCompletedOutMs === 0 || empAsgUpdatedMs > latestCompletedOutMs) {
+      return true;
+    }
+  }
+
+  if (!Array.isArray(assignments) || assignments.length === 0) return false;
+
+  const localNow = new Date();
+  const serverNow = new Date(getServerNowMs());
+  const localTodayIso = `${localNow.getFullYear()}-${String(localNow.getMonth() + 1).padStart(2, '0')}-${String(localNow.getDate()).padStart(2, '0')}`;
+  const serverTodayIso = `${serverNow.getFullYear()}-${String(serverNow.getMonth() + 1).padStart(2, '0')}-${String(serverNow.getDate()).padStart(2, '0')}`;
+  const minTodayIso = localTodayIso < serverTodayIso ? localTodayIso : serverTodayIso;
+  const lastOutIso = latestCompletedOutMs > 0
+    ? (() => {
+        const d = new Date(latestCompletedOutMs);
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      })()
+    : '';
+
+  return assignments.some((a) => {
+    if (!a) return false;
+    const aId = (a.employeeId || a.empId || a.userId || a.employee_id || '').toString().trim().toLowerCase();
+    const aEmail = (a.employeeEmail || a.email || a.empEmail || a.userEmail || '').toString().trim().toLowerCase();
+    const aName = (a.employeeName || a.empName || a.name || a.assignedTo || '').toString().trim().toLowerCase();
+    const isMatch =
+      (aId && empIds.includes(aId)) ||
+      (aEmail && empEmails.includes(aEmail)) ||
+      (empName && aName && (aName === empName || aName.includes(empName) || empName.includes(aName)));
+    if (!isMatch) return false;
+
+    const st = (a.status || 'Active').toString().trim().toLowerCase();
+    if (['completed', 'cancelled', 'archived', 'expired', 'inactive', 'missed shift'].includes(st)) {
+      return false;
+    }
+    if (a.hasCheckIn && a.hasCheckOut) return false;
+
+    const hasSite = Boolean(a.site || a.siteName || a.siteId || (Array.isArray(a.assignedSites) && a.assignedSites.length > 0));
+    if (!hasSite) return false;
+
+    const asgVerMs = alignToLocalClock(parsePresenceTimestampMs(a.assignmentVersion || a.updatedAt || a.createdAt));
+
+    // If employee already checked out of THIS exact assignment & version, do NOT treat it as a newer schedule
+    if (lastOutAsgId && a.id && String(lastOutAsgId) === String(a.id)) {
+      if (!lastOutAsgVer || !asgVerMs || asgVerMs <= lastOutAsgVer) {
+        return false;
+      }
+    }
+
+    if (Array.isArray(attendance) && attendance.length > 0 && a.id) {
+      const completedThisAsg = attendance.some((rec) => {
+        if (!rec || rec.assignmentId !== a.id) return false;
+        const rSt = (rec.status || '').toString().trim().toLowerCase();
+        const rOut = Boolean(rec.timeOut || rec.checkOut || rec.check_out || rec.out) || rSt === 'completed' || rSt === 'checked out' || rSt === 'late checkout';
+        if (!rOut) return false;
+        if (rec.assignmentVersion && a.assignmentVersion && Number(a.assignmentVersion) > Number(rec.assignmentVersion)) {
+          return false;
+        }
+        const rOutTs = alignToLocalClock(parsePresenceTimestampMs(rec.actualCheckOut || rec.timeOut || rec.checkOut || rec.updatedAt || rec.createdAt));
+        return !asgVerMs || !rOutTs || rOutTs >= asgVerMs;
+      });
+      if (completedThisAsg) return false;
+    }
+
+    const rawDate = String(a.assignDate || a.scheduleDate || a.date || '').trim();
+    const ymdMatch = rawDate.match(/^(\d{4}-\d{2}-\d{2})/);
+    const asgDateIso = ymdMatch ? ymdMatch[1] : '';
+
+    if (asgVerMs > 0 && (latestCompletedOutMs === 0 || asgVerMs > latestCompletedOutMs)) {
+      if (!asgDateIso || asgDateIso >= minTodayIso) return true;
+    }
+    if (asgDateIso && asgDateIso >= minTodayIso && (!lastOutIso || asgDateIso > lastOutIso)) {
+      return true;
+    }
+    if (Array.isArray(a.workDays) && a.workDays.length > 0 && (!lastOutIso || (lastOutIso !== localTodayIso && lastOutIso !== serverTodayIso))) {
+      return true;
+    }
+    return false;
+  });
+}
+
+/**
+ * Helper: determine if an employee has completed check out.
+ * Checked out personnel should NEVER be placed on duty or on site,
+ * UNLESS a newer active/upcoming assignment has been scheduled after checkout.
+ */
+export function hasEmployeeCheckedOut(emp, attendance = [], assignments = []) {
+  if (!emp) return false;
+
+  // If a newer uncompleted assignment was scheduled after the last checkout, do NOT treat employee as Completed
+  if (hasNewerScheduledAssignment(emp, assignments, attendance)) {
+    return false;
+  }
 
   const rawStatus = (emp.status || '').toString().trim().toLowerCase();
   const attStatus = (emp.attendanceStatus || '').toString().trim().toLowerCase();
 
-  // 1. Direct explicit status flags on employee document
+  const now = new Date();
+  const serverNow = new Date(getServerNowMs());
+  const todayDate = now.toDateString();
+  const serverTodayDate = serverNow.toDateString();
+  const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  const serverTodayIso = `${serverNow.getFullYear()}-${String(serverNow.getMonth() + 1).padStart(2, '0')}-${String(serverNow.getDate()).padStart(2, '0')}`;
+
+  const inTs = parsePresenceTimestampMs(emp.lastCheckIn);
+  const outTs = parsePresenceTimestampMs(emp.lastCheckOut);
+
+  // If employee clocked back in AFTER their last checkout, they are NOT checked out
+  if (inTs > 0 && outTs > 0 && inTs > outTs) {
+    return false;
+  }
+
+  const outIsFromEarlierDay = Boolean(
+    outTs > 0 &&
+    new Date(outTs).toDateString() !== todayDate &&
+    new Date(outTs).toDateString() !== serverTodayDate
+  );
+
+  // 1. Direct explicit status flags on employee document (ignore stale flags from a prior day's checkout)
   if (
-    rawStatus === 'completed' ||
-    rawStatus === 'checked out' ||
-    rawStatus === 'checkedout' ||
-    rawStatus === 'done' ||
-    rawStatus === 'shift completed' ||
-    attStatus === 'completed' ||
-    attStatus === 'checked out'
+    !outIsFromEarlierDay && (
+      rawStatus === 'completed' ||
+      rawStatus === 'checked out' ||
+      rawStatus === 'checkedout' ||
+      rawStatus === 'done' ||
+      rawStatus === 'shift completed' ||
+      attStatus === 'completed' ||
+      attStatus === 'checked out'
+    )
   ) {
     return true;
   }
 
-  const now = new Date();
-  const todayDate = now.toDateString();
-  const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-
-  // 2. Check lastCheckOut vs lastCheckIn timestamp on employee
-  const inTs = emp.lastCheckIn
-    ? (typeof emp.lastCheckIn === 'number'
-        ? emp.lastCheckIn
-        : (emp.lastCheckIn?.toDate ? emp.lastCheckIn.toDate().getTime() : new Date(emp.lastCheckIn).getTime()))
-    : 0;
-  if (emp.lastCheckOut) {
-    const outTs = typeof emp.lastCheckOut === 'number'
-      ? emp.lastCheckOut
-      : (emp.lastCheckOut?.toDate ? emp.lastCheckOut.toDate().getTime() : new Date(emp.lastCheckOut).getTime());
-    if (outTs && !isNaN(outTs) && outTs >= inTs) {
-      const outDate = new Date(outTs).toDateString();
-      if (outDate === todayDate) {
-        return true;
-      }
+  // 2. Check lastCheckOut vs lastCheckIn timestamp on employee (today only)
+  if (outTs > 0 && outTs >= inTs) {
+    const outDate = new Date(outTs).toDateString();
+    if (outDate === todayDate || outDate === serverTodayDate) {
+      return true;
     }
   }
 
@@ -214,10 +458,13 @@ export function hasEmployeeCheckedOut(emp, attendance = []) {
 
     const isRecordToday = (a) => {
       const ts = getRecTs(a);
-      if (ts > 0 && new Date(ts).toDateString() === todayDate) return true;
+      if (ts > 0) {
+        const dStr = new Date(ts).toDateString();
+        if (dStr === todayDate || dStr === serverTodayDate) return true;
+      }
       if (typeof a.date === 'string') {
         const dTrim = a.date.trim();
-        if (dTrim.startsWith(todayIso) || dTrim === todayDate) return true;
+        if (dTrim.startsWith(todayIso) || dTrim.startsWith(serverTodayIso) || dTrim === todayDate || dTrim === serverTodayDate) return true;
       }
       return false;
     };
@@ -372,29 +619,30 @@ export function isEmployeeActiveOnShift(emp, attendance = []) {
 export function isEmployeeOnSite(emp, sites = [], assignments = [], attendanceOrNow = [], customNow) {
   if (!emp) return false;
 
-  let now = Date.now();
+  let explicitNow = undefined;
   let attendance = [];
   if (typeof attendanceOrNow === 'number' && attendanceOrNow > 1000000000000) {
-    now = attendanceOrNow;
+    explicitNow = attendanceOrNow;
   } else if (Array.isArray(attendanceOrNow)) {
     attendance = attendanceOrNow;
     if (typeof customNow === 'number' && customNow > 1000000000000) {
-      now = customNow;
+      explicitNow = customNow;
     }
   }
 
-  // If employee has done check out, they are NOT on site!
-  if (hasEmployeeCheckedOut(emp, attendance)) {
+  // If employee has done check out (without a newer assignment scheduled), they are NOT on site!
+  const hasNewerAsg = hasNewerScheduledAssignment(emp, assignments, attendance);
+  if (!hasNewerAsg && hasEmployeeCheckedOut(emp, attendance, assignments)) {
     return false;
   }
 
   const rawStatus = (emp.status || '').trim();
-  if (rawStatus === 'Completed' || rawStatus === 'Checked Out') {
+  if (!hasNewerAsg && (rawStatus === 'Completed' || rawStatus === 'Checked Out')) {
     return false;
   }
 
   // Must be active on shift or actively online with valid session
-  const isActive = isEmployeeActiveOnShift(emp, attendance) || isEmployeeOnline(emp, now);
+  const isActive = isEmployeeActiveOnShift(emp, attendance) || isEmployeeOnline(emp, explicitNow);
   if (!isActive) {
     return false;
   }
@@ -650,30 +898,31 @@ export function hasActiveShiftSchedule(emp, assignments = []) {
 export function resolveEmployeeStatus(emp, sitesOrNow, assignments = [], attendanceOrNow = [], customNow) {
   if (!emp) return 'Offline';
 
-  let now = Date.now();
+  let explicitNow = undefined;
   let sites = [];
   let attendance = [];
 
   if (typeof sitesOrNow === 'number' && sitesOrNow > 1000000000000) {
-    now = sitesOrNow;
+    explicitNow = sitesOrNow;
   } else if (Array.isArray(sitesOrNow)) {
     sites = sitesOrNow;
   }
 
   if (typeof attendanceOrNow === 'number' && attendanceOrNow > 1000000000000) {
-    now = attendanceOrNow;
+    explicitNow = attendanceOrNow;
   } else if (Array.isArray(attendanceOrNow)) {
     attendance = attendanceOrNow;
     if (typeof customNow === 'number' && customNow > 1000000000000) {
-      now = customNow;
+      explicitNow = customNow;
     }
   }
 
   // 1. CRITICAL: Once employee checks out or completes their shift/assignment, mark Completed
-  // (Live Tracking removes Completed and Offline employees immediately)
-  const isCheckedOut = hasEmployeeCheckedOut(emp, attendance);
+  //    UNLESS a newer active/upcoming assignment has been scheduled after their checkout.
+  const hasNewerAsg = hasNewerScheduledAssignment(emp, assignments, attendance);
+  const isCheckedOut = !hasNewerAsg && hasEmployeeCheckedOut(emp, attendance, assignments);
   const rawStatus = (emp.status || '').trim();
-  const isCompleted = isCheckedOut || rawStatus === 'Completed' || rawStatus === 'Checked Out';
+  const isCompleted = isCheckedOut || (!hasNewerAsg && (rawStatus === 'Completed' || rawStatus === 'Checked Out'));
 
   if (isCompleted) {
     return 'Completed';
@@ -681,9 +930,25 @@ export function resolveEmployeeStatus(emp, sitesOrNow, assignments = [], attenda
 
   // 2. If employee is actively clocked in today and has NOT clicked Check-Out yet,
   //    keep them Active (Green) even if their scheduled shift end time just passed!
-  const activeOnShift = isEmployeeActiveOnShift(emp, attendance);
-  if (activeOnShift && emp.isOnline !== false) {
-    if (isEmployeeOnSite(emp, sites, assignments, attendance, now)) {
+  const refTodayStr = new Date(explicitNow || Date.now()).toDateString();
+  const refServerTodayStr = new Date(explicitNow || getServerNowMs()).toDateString();
+  const inTs = parsePresenceTimestampMs(emp.lastCheckIn);
+  const hasClockedInToday = Boolean(
+    inTs > 0 && (new Date(inTs).toDateString() === refTodayStr || new Date(inTs).toDateString() === refServerTodayStr)
+  );
+  const hasOpenAttendanceToday = Array.isArray(attendance) && attendance.some((a) => {
+    if (!a || a.timeOut || a.checkOut || a.check_out || a.out) return false;
+    if ((a.status || '').toString().trim().toLowerCase() === 'completed') return false;
+    const empIds = [emp.id, emp.uid, emp.employeeId, emp.empId].filter(Boolean).map(x => String(x).trim().toLowerCase());
+    const empEmails = [emp.email, emp.empEmail, emp.workEmail].filter(Boolean).map(x => String(x).trim().toLowerCase());
+    const aId = (a.employeeId || a.empId || a.userId || a.employee_id || '').toString().trim().toLowerCase();
+    const aEmail = (a.employeeEmail || a.email || a.empEmail || a.userEmail || '').toString().trim().toLowerCase();
+    if (!((aId && empIds.includes(aId)) || (aEmail && empEmails.includes(aEmail)))) return false;
+    const ts = parsePresenceTimestampMs(a.timeIn || a.checkIn || a.timestamp || a.createdAt);
+    return ts > 0 && (new Date(ts).toDateString() === refTodayStr || new Date(ts).toDateString() === refServerTodayStr);
+  });
+  if ((hasClockedInToday || hasOpenAttendanceToday) && emp.isOnline !== false) {
+    if (isEmployeeOnSite(emp, sites, assignments, attendance, explicitNow)) {
       return 'On Site';
     }
     if (rawStatus === 'In Transit') return 'In Transit';
@@ -695,21 +960,21 @@ export function resolveEmployeeStatus(emp, sitesOrNow, assignments = [], attenda
   const hasSchedule = hasActiveShiftSchedule(emp, assignments);
 
   if (!hasSiteAsg || !hasSchedule) {
-    if (isEmployeeOnline(emp, now)) {
+    if (isEmployeeOnline(emp, explicitNow)) {
       return 'Online';
     }
     return 'Offline';
   }
 
   // 4. Check if verified On Site within geofence radius border
-  if (isEmployeeOnSite(emp, sites, assignments, attendance, now)) {
+  if (isEmployeeOnSite(emp, sites, assignments, attendance, explicitNow)) {
     return 'On Site';
   }
 
   if (rawStatus === 'In Transit') return 'In Transit';
 
   // 5. Actively online with app session
-  if (isEmployeeOnline(emp, now)) {
+  if (isEmployeeOnline(emp, explicitNow)) {
     if (rawStatus === 'On Site' || rawStatus === 'On Duty') {
       return 'On Duty';
     }

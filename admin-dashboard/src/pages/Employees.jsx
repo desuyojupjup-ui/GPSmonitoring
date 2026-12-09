@@ -2,11 +2,11 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useLocation } from 'react-router-dom';
 import { Search, Plus, Edit2, Trash2, X, Maximize, Download, UserCheck, Clock, AlertTriangle, UserX, MapPin, Navigation, Building2, Truck, ShieldAlert, Database, RefreshCw, Users, PieChart as PieIcon, BarChart3, Activity, UserPlus, User, Mail, Lock, IdCard, Briefcase, Shield, Sliders, Check, ChevronRight, ChevronLeft, Eye, EyeOff, AlertCircle, CheckCircle2, Calendar } from 'lucide-react';
 import Swal from 'sweetalert2';
-import { db, collection, onSnapshot, addDoc, updateDoc, deleteDoc, doc, query, getDocs, createSecondaryAuthUser } from '../firebase';
+import { db, collection, onSnapshot, addDoc, updateDoc, deleteDoc, doc, query, getDocs, createSecondaryAuthUser, syncFirestoreServerClock } from '../firebase';
 import { showToast, showConfirmDelete } from '../utils/toast';
 import { useCompany, DEFAULT_COMPANY_ID } from '../utils/companyContext';
 import { ResponsiveContainer, PieChart, Pie, Cell, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid } from 'recharts';
-import { isEmployeeOnline, observeEmployeeHeartbeats, hasEmployeeCheckedOut, hasActiveSiteAssignment, hasActiveShiftSchedule, resolveEmployeeWorkType } from '../utils/statusUtils';
+import { isEmployeeOnline, observeEmployeeHeartbeats, hasEmployeeCheckedOut, hasNewerScheduledAssignment, hasActiveSiteAssignment, hasActiveShiftSchedule, resolveEmployeeWorkType, mergeDuplicateEmployeeRecords, isServerClockSynced } from '../utils/statusUtils';
 import { sanitizeNameInput, hasDigitsInName, blockDigitsKeyDown } from '../utils/inputValidation';
 export { isEmployeeOnline };
 
@@ -67,12 +67,13 @@ const STATUS_STYLE = {
 };
 
 export function getEmployeeStatus(emp, customNow, assignments = []) {
-  const now = (typeof customNow === 'number' && customNow > 1000000000000) ? customNow : Date.now();
-  if (!isEmployeeOnline(emp, now)) return 'Offline';
+  const explicitNow = (typeof customNow === 'number' && customNow > 1000000000000) ? customNow : undefined;
+  if (!isEmployeeOnline(emp, explicitNow)) return 'Offline';
 
-  const isCheckedOut = hasEmployeeCheckedOut(emp);
+  const hasNewerAsg = hasNewerScheduledAssignment(emp, assignments);
+  const isCheckedOut = !hasNewerAsg && hasEmployeeCheckedOut(emp, [], assignments);
   const rawStatus = (emp.status || '').trim();
-  const isCompleted = isCheckedOut || rawStatus === 'Completed' || rawStatus === 'Checked Out';
+  const isCompleted = isCheckedOut || (!hasNewerAsg && (rawStatus === 'Completed' || rawStatus === 'Checked Out'));
 
   const workType = resolveEmployeeWorkType(emp, assignments);
   if (isCompleted) {
@@ -89,7 +90,7 @@ export function getEmployeeStatus(emp, customNow, assignments = []) {
     return 'Online';
   }
 
-  return (emp.status && emp.status !== 'Offline') ? emp.status : 'Online';
+  return (emp.status && emp.status !== 'Offline' && emp.status !== 'Completed' && emp.status !== 'Checked Out') ? emp.status : 'Online';
 }
 
 const WORK_TYPE_STYLE = {
@@ -237,12 +238,7 @@ export default function Employees() {
           if (!empByEmail.has(key)) {
             empByEmail.set(key, item);
           } else {
-            const existing = empByEmail.get(key);
-            if (!existing.idNum && item.idNum) {
-              empByEmail.set(key, { ...existing, ...item, id: item.id });
-            } else {
-              empByEmail.set(key, { ...item, ...existing, id: existing.id });
-            }
+            empByEmail.set(key, mergeDuplicateEmployeeRecords(empByEmail.get(key), item));
           }
         });
         const deduped = Array.from(empByEmail.values());
@@ -282,11 +278,19 @@ export default function Employees() {
 
   const totalEmployees = employees.length || 1;
 
-  // Auto-tick every 10s to re-evaluate presence in real time as heartbeats arrive/expire
+  // Auto-tick every 10s + re-render immediately when Firestore server clock offset calibrates
   const [, setTick] = useState(0);
   useEffect(() => {
+    if (!isServerClockSynced()) {
+      syncFirestoreServerClock().catch(() => {});
+    }
     const timer = setInterval(() => setTick(t => t + 1), 10000);
-    return () => clearInterval(timer);
+    const onClockSync = () => setTick(t => t + 1);
+    window.addEventListener('subai_server_clock_synced', onClockSync);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('subai_server_clock_synced', onClockSync);
+    };
   }, []);
 
   // Chart 1: Workforce Type Donut Data

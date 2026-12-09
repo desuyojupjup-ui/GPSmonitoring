@@ -174,6 +174,8 @@ export default function FacialVerificationModal({
   verificationRequest = null,      // Pending Admin request doc from facial_verifications
   triggerType = 'manual',          // 'admin_request' | 'manual' | 'check_in' | 'registration'
   attendanceId = null,
+  mandatory = false,               // First-time onboarding lock: cannot dismiss until face registration succeeds
+  onLogout = null,                 // Optional Sign Out action when mandatory={true}
 }) {
   const [activeMode, setActiveMode] = useState(mode);
   const [stage, setStage] = useState('prompt'); // prompt | no_registration | camera | processing | result
@@ -746,9 +748,9 @@ export default function FacialVerificationModal({
   }, [activeMode, employee, assignment, localFaceRef, verificationRequest, triggerType, attendanceId, retryCount, onVerified, onFaceRegistered]);
 
   const handleRetry = useCallback(() => {
-    if (retryCount >= MAX_RETRIES) {
+    if (!mandatory && retryCount >= MAX_RETRIES) {
       Alert.alert('Maximum Retries Reached', 'You have reached the maximum verification attempts. Please contact your supervisor.');
-      onClose();
+      if (onClose) onClose();
       return;
     }
     setRetryCount((prev) => prev + 1);
@@ -757,7 +759,7 @@ export default function FacialVerificationModal({
     setConfidenceScore(null);
     setStatusMessage('');
     setStage('camera');
-  }, [retryCount, onClose]);
+  }, [mandatory, retryCount, onClose]);
 
   const handleSwitchToRegister = () => {
     setActiveMode('register');
@@ -785,7 +787,7 @@ export default function FacialVerificationModal({
         : 'Failed ✗';
 
   return (
-    <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
+    <Modal visible={visible} animationType="slide" transparent onRequestClose={mandatory ? () => {} : onClose}>
       <View style={styles.overlay}>
         {visible && (
           <FaceBiometricEngine
@@ -804,21 +806,21 @@ export default function FacialVerificationModal({
               <View>
                 <Text style={styles.headerTitle}>
                   {activeMode === 'register'
-                    ? 'Face Reference Registration'
+                    ? (mandatory ? 'Required Face Registration' : 'Face Reference Registration')
                     : verificationRequest
                       ? 'Admin Verification Request'
                       : 'Identity Verification'}
                 </Text>
                 <Text style={styles.headerSub}>
                   {activeMode === 'register'
-                    ? 'First-time facial enrollment'
+                    ? (mandatory ? 'Complete setup to unlock your account' : 'First-time facial enrollment')
                     : verificationRequest?.requestedByName
                       ? `Requested by ${verificationRequest.requestedByName}`
                       : 'Facial identity check'}
                 </Text>
               </View>
             </View>
-            {stage !== 'processing' && (
+            {stage !== 'processing' && !mandatory && (
               <TouchableOpacity onPress={onClose} style={styles.closeBtn}>
                 <Ionicons name="close" size={20} color="#6B7280" />
               </TouchableOpacity>
@@ -898,6 +900,15 @@ export default function FacialVerificationModal({
                   {activeMode === 'register' ? 'Capture Face Reference' : 'Proceed to Capture'}
                 </Text>
               </TouchableOpacity>
+
+              {mandatory && typeof onLogout === 'function' && (
+                <TouchableOpacity
+                  style={[styles.secondaryBtn, { marginTop: 10 }]}
+                  onPress={onLogout}
+                >
+                  <Text style={styles.secondaryText}>Sign Out / Switch Account</Text>
+                </TouchableOpacity>
+              )}
             </ScrollView>
           )}
 
@@ -1020,19 +1031,27 @@ export default function FacialVerificationModal({
               ) : isSuccess ? (
                 <TouchableOpacity style={[styles.primaryBtn, { backgroundColor: '#10B981' }]} onPress={onClose}>
                   <Ionicons name="checkmark-circle" size={20} color="white" />
-                  <Text style={styles.btnText}>Done</Text>
+                  <Text style={styles.btnText}>{mandatory ? 'Continue to Account' : 'Done'}</Text>
                 </TouchableOpacity>
               ) : (
                 <View style={styles.actionGroup}>
-                  {retryCount < MAX_RETRIES && (
+                  {(mandatory || retryCount < MAX_RETRIES) && (
                     <TouchableOpacity style={[styles.primaryBtn, { flex: 1 }]} onPress={handleRetry}>
                       <Ionicons name="refresh" size={18} color="white" />
-                      <Text style={styles.btnText}>Retry ({MAX_RETRIES - retryCount} left)</Text>
+                      <Text style={styles.btnText}>
+                        {mandatory ? 'Try Again' : `Retry (${MAX_RETRIES - retryCount} left)`}
+                      </Text>
                     </TouchableOpacity>
                   )}
-                  <TouchableOpacity style={[styles.secondaryBtn, { flex: 1 }]} onPress={onClose}>
-                    <Text style={styles.secondaryText}>Close</Text>
-                  </TouchableOpacity>
+                  {!mandatory ? (
+                    <TouchableOpacity style={[styles.secondaryBtn, { flex: 1 }]} onPress={onClose}>
+                      <Text style={styles.secondaryText}>Close</Text>
+                    </TouchableOpacity>
+                  ) : typeof onLogout === 'function' ? (
+                    <TouchableOpacity style={[styles.secondaryBtn, { flex: 1 }]} onPress={onLogout}>
+                      <Text style={styles.secondaryText}>Sign Out</Text>
+                    </TouchableOpacity>
+                  ) : null}
                 </View>
               )}
             </ScrollView>

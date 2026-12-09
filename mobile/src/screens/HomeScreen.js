@@ -185,6 +185,7 @@ export default function HomeScreen({ navigation, route, user: propUser }) {
   const siteRef = useRef(null);         // track last site to avoid redundant setState
   const lastEmpKeyRef = useRef('');
   const lastAttKeyRef = useRef('');
+  const resetCompletedAsgKeyRef = useRef('');
   const currentEmail = getCleanEmployeeEmail(propUser, route?.params?.user, auth.currentUser);
   const [companyBranding, setCompanyBranding] = useState(null);
   const activeCompanyId = employee?.companyId || propUser?.companyId || route?.params?.user?.companyId || 'company_default';
@@ -955,6 +956,42 @@ export default function HomeScreen({ navigation, route, user: propUser }) {
     }
 
     const hasSched = hasActiveShiftSchedule(primary?.assignment, emp);
+    // If a new uncompleted site assignment is scheduled (different assignment ID or newer assignmentVersion
+    // than the one checked out, or checkout was from an earlier day), clear stale 'Completed' status ONCE
+    // without comparing cross-clock PC vs phone timestamps (prevents Online <-> Completed blinking!).
+    if (hasActiveAsg && primary?.assignment && String(primary.assignment.status || '').toLowerCase() !== 'completed') {
+      const asgOrigId = primary.assignment.originalId || primary.assignment.id || '';
+      const asgVer = Number(primary.assignment.assignmentVersion || primary.assignment.updatedAt || 0) || 0;
+      const lastOutAsgId = emp?.lastCheckOutAssignmentId || '';
+      const lastOutAsgVer = Number(emp?.lastCheckOutAssignmentVersion || 0) || 0;
+      const lastOutMs = parseDate(emp?.lastCheckOut)?.getTime() || 0;
+      const todayDateStr = new Date().toDateString();
+      const outFromEarlierDay = Boolean(lastOutMs > 0 && new Date(lastOutMs).toDateString() !== todayDateStr);
+
+      const isDifferentSchedule = Boolean(asgOrigId && lastOutAsgId && asgOrigId !== lastOutAsgId);
+      const isHigherVersion = Boolean(asgVer > 0 && lastOutAsgVer > 0 && asgVer > lastOutAsgVer);
+      const isNewerThanCheckout = !lastOutMs || outFromEarlierDay || isDifferentSchedule || isHigherVersion;
+      const resetKey = `${emp?.id || ''}_${asgOrigId}_${asgVer}`;
+
+      if (isNewerThanCheckout && resetCompletedAsgKeyRef.current !== resetKey) {
+        const empStLower = String(emp?.status || '').trim().toLowerCase();
+        const presenceIsCompleted = presenceService.currentStatus === 'Completed' || presenceService.currentStatus === 'Checked Out';
+        if (presenceIsCompleted || empStLower === 'completed' || empStLower === 'checked out') {
+          resetCompletedAsgKeyRef.current = resetKey;
+          if (presenceIsCompleted) {
+            presenceService.setCurrentStatus('Online');
+            presenceService.sendHeartbeat(true, 'Online');
+          }
+          if (emp?.id && emp.id !== 'emp_fallback' && (empStLower === 'completed' || empStLower === 'checked out')) {
+            updateDoc(doc(db, 'employees', emp.id), {
+              status: 'Online',
+              attendanceStatus: 'Assigned',
+            }).catch(() => {});
+          }
+        }
+      }
+    }
+
     // If no active site assignment or no shift scheduled, employee must NOT have status 'On Duty'
     if (!hasActiveAsg || !hasSched) {
       if (presenceService.currentStatus === 'On Duty') {
@@ -1014,7 +1051,10 @@ export default function HomeScreen({ navigation, route, user: propUser }) {
           const asgOrigId = activeAsg.originalId || activeAsg.id || '';
           const recAsgId = todayRecord.assignmentId || '';
           const differentAssignment = Boolean(asgOrigId && recAsgId && asgOrigId !== recAsgId);
-          const editedAfterCheckout = Boolean(asgUpdatedMs > 0 && recCheckOutMs > 0 && asgUpdatedMs > recCheckOutMs);
+          // Only compare raw timestamps when no assignmentVersion exists and both clocks are within 24h
+          // (prevents PC-ahead-of-phone clock skew from discarding a valid checkout and blinking Online <-> Completed!)
+          const sameClockDomain = asgUpdatedMs > 0 && recCheckOutMs > 0 && Math.abs(asgUpdatedMs - recCheckOutMs) < 24 * 60 * 60 * 1000;
+          const editedAfterCheckout = Boolean(!todayRecord.assignmentVersion && sameClockDomain && asgUpdatedMs > recCheckOutMs);
           const versionAdvanced = Boolean(
             activeAsg.assignmentVersion &&
             todayRecord.assignmentVersion &&
@@ -1076,7 +1116,10 @@ export default function HomeScreen({ navigation, route, user: propUser }) {
             todayRecord && (todayRecord.timeIn || todayRecord.checkIn || todayRecord.check_in) &&
             (todayRecord.timeOut || todayRecord.checkOut || todayRecord.check_out || todayRecord.status === 'Completed' || todayRecord.status === 'Late Checkout')
           );
-          presenceService.setCurrentStatus('Online');
+          const currentEmpForStatus = employeeRef.current || employee;
+          const isFixedEmpForStatus = !isMobileFieldEmployee(currentEmpForStatus, assignmentRef.current, assignedSitesList);
+          const nextPresenceStatus = (isRecordCheckedOut && !isFixedEmpForStatus) ? 'Completed' : 'Online';
+          presenceService.setCurrentStatus(nextPresenceStatus);
           if (locationLogService.isPeriodicLoggingActive() || isRecordCheckedOut) {
             locationLogService.stopPeriodicLogging({
               checkedOut: isRecordCheckedOut,
@@ -1707,6 +1750,8 @@ export default function HomeScreen({ navigation, route, user: propUser }) {
             locationUnavailableSince: null,
             speed: 0,
             lastCheckOut: Date.now(),
+            lastCheckOutAssignmentId: assignment?.originalId || assignment?.id || null,
+            lastCheckOutAssignmentVersion: assignment?.assignmentVersion || assignment?.updatedAt || null,
             lastActive: Date.now(),
             isOnline: true
           }).catch(() => {});
@@ -1917,18 +1962,15 @@ export default function HomeScreen({ navigation, route, user: propUser }) {
 
   const isFixed = !isMobileFieldEmployee(employee, assignment, assignedSitesList);
 
-  let displayStatus = (isCheckedIn && !isCheckedOut)
-    ? 'On Duty'
-    : (isFixed && isCheckedOut ? 'Online' : (employee?.status || 'Online'));
-
-  if (isFixed && (displayStatus === 'Completed' || displayStatus === 'Checked Out')) {
+  // Deterministic, blink-free status derived from active attendance state
+  // (never oscillates with raw Firestore employee.status heartbeat updates)
+  let displayStatus;
+  if (isCheckedIn && !isCheckedOut) {
+    displayStatus = (hasActiveAssignment && hasSchedule) ? 'On Duty' : 'Online';
+  } else if (!isFixed && isCheckedOut) {
+    displayStatus = 'Completed';
+  } else {
     displayStatus = 'Online';
-  }
-
-  if (!hasActiveAssignment || !hasSchedule) {
-    if (displayStatus === 'On Duty' || displayStatus === 'On Site') {
-      displayStatus = 'Online';
-    }
   }
   const statusColor = (displayStatus === 'On Duty' || displayStatus === 'On Site') ? '#10B981' : (displayStatus === 'Online' ? '#0284C7' : '#F59E0B');
 

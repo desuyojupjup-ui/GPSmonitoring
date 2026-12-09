@@ -466,13 +466,10 @@ export default function TasksScreen({ navigation, route, user: propUser }) {
             const visitState = visitInfo?.status || 'Pending';
             const isSiteBusy = siteActionLoading === siteKey;
 
-            // Requirement 7B: Auto-update upper-right status badge once site visit or shift is completed
+            // Requirement 7B: Auto-update upper-right status badge once THIS site visit or shift is completed,
+            // without letting a stale "Completed" flag from an earlier shift override a newly scheduled assignment.
             const normLower = sName.trim().toLowerCase();
-            const empCompletedList = Array.isArray(employee?.completedSites) ? employee.completedSites : [];
-            const asgCompletedList = Array.isArray(item?.completedSites) ? item.completedSites : [];
-            const inCompletedList = [...empCompletedList, ...asgCompletedList].some(
-              (cs) => String(cs || '').trim().toLowerCase() === normLower
-            );
+            const asgVersionMs = Number(item?.assignmentVersion || item?.updatedAt || item?.createdAt || 0) || 0;
             const todayStr = new Date().toDateString();
             const lastOutMs = employee?.lastCheckOut
               ? (typeof employee.lastCheckOut === 'number'
@@ -484,12 +481,28 @@ export default function TasksScreen({ navigation, route, user: propUser }) {
                   ? employee.lastCheckIn
                   : (employee.lastCheckIn?.toDate ? employee.lastCheckIn.toDate().getTime() : new Date(employee.lastCheckIn).getTime()))
               : 0;
-            const checkedOutToday = Boolean(lastOutMs && !isNaN(lastOutMs) && new Date(lastOutMs).toDateString() === todayStr && lastOutMs >= lastInMs);
+            const asgOrigId = item?.originalId || (typeof item?.id === 'string' && item.id.includes('_') ? item.id.split('_')[0] : item?.id) || '';
+            const lastOutAsgId = employee?.lastCheckOutAssignmentId || '';
+            const lastOutAsgVer = Number(employee?.lastCheckOutAssignmentVersion || 0) || 0;
+            const differentAsgAfterCheckout = Boolean(asgOrigId && lastOutAsgId && asgOrigId !== lastOutAsgId);
+            const newerVersionAfterCheckout = Boolean(asgVersionMs > 0 && lastOutAsgVer > 0 && asgVersionMs > lastOutAsgVer);
+            const sameClockDomain = asgVersionMs > 0 && lastOutMs > 0 && Math.abs(asgVersionMs - lastOutMs) < 24 * 60 * 60 * 1000;
+            const isCheckoutForThisSchedule = !differentAsgAfterCheckout && !newerVersionAfterCheckout && (!sameClockDomain || lastOutMs >= asgVersionMs);
+            const empCompletedList = isCheckoutForThisSchedule && Array.isArray(employee?.completedSites) ? employee.completedSites : [];
+            const asgCompletedList = Array.isArray(item?.completedSites) ? item.completedSites : [];
+            const inCompletedList = [...empCompletedList, ...asgCompletedList].some(
+              (cs) => String(cs || '').trim().toLowerCase() === normLower
+            );
+            const checkedOutToday = Boolean(
+              lastOutMs && !isNaN(lastOutMs) &&
+              new Date(lastOutMs).toDateString() === todayStr &&
+              lastOutMs >= lastInMs &&
+              isCheckoutForThisSchedule
+            );
             const isSiteVisitCompleted =
               visitState === 'Completed' ||
               inCompletedList ||
               String(item.status || '').toLowerCase() === 'completed' ||
-              String(employee?.status || '').toLowerCase() === 'completed' ||
               (isFixed && checkedOutToday);
 
             const effectiveBadgeStatus = isSiteVisitCompleted

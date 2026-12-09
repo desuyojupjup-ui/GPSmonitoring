@@ -4,8 +4,8 @@ import { MapContainer, TileLayer, Marker, Popup, Circle, useMap, Tooltip } from 
 import L from 'leaflet';
 import { Search, Navigation, Wifi, WifiOff, MapPin, Crosshair, ChevronRight, ChevronLeft, Layers, ShieldAlert, CheckCircle2, Clock, BatteryCharging, Zap, Compass, RotateCcw, X, Phone, UserCheck, Shield, Building2, Truck, Activity, Users, Radio } from 'lucide-react';
 import 'leaflet/dist/leaflet.css';
-import { db, collection, onSnapshot, query } from '../firebase';
-import { isEmployeeOnSite, resolveEmployeeStatus, isEmployeeOnline, hasEmployeeCheckedOut, observeEmployeeHeartbeats, isLiveTrackableStatus } from '../utils/statusUtils';
+import { db, collection, onSnapshot, query, syncFirestoreServerClock } from '../firebase';
+import { isEmployeeOnSite, resolveEmployeeStatus, isEmployeeOnline, hasEmployeeCheckedOut, observeEmployeeHeartbeats, isLiveTrackableStatus, mergeDuplicateEmployeeRecords, isServerClockSynced } from '../utils/statusUtils';
 import { useCompany } from '../utils/companyContext';
 
 // Active-First Live Tracker Palette: Active / On Site / On Duty / Online appear in Green
@@ -36,25 +36,25 @@ export { isEmployeeOnline };
 export function getEmployeeStatus(emp, sitesOrNow, attendanceOrNow, assignments = [], customNow) {
   let sites = [];
   let attendance = [];
-  let now = Date.now();
+  let explicitNow = undefined;
 
   if (typeof sitesOrNow === 'number' && sitesOrNow > 1000000000000) {
-    now = sitesOrNow;
+    explicitNow = sitesOrNow;
   } else if (Array.isArray(sitesOrNow)) {
     sites = sitesOrNow;
   }
 
   if (typeof attendanceOrNow === 'number' && attendanceOrNow > 1000000000000) {
-    now = attendanceOrNow;
+    explicitNow = attendanceOrNow;
   } else if (Array.isArray(attendanceOrNow)) {
     attendance = attendanceOrNow;
   }
 
   if (typeof customNow === 'number' && customNow > 1000000000000) {
-    now = customNow;
+    explicitNow = customNow;
   }
 
-  return resolveEmployeeStatus(emp, sites, assignments, attendance, now);
+  return resolveEmployeeStatus(emp, sites, assignments, attendance, explicitNow);
 }
 
 // Custom Premium Google-style Teardrop Marker Pin (Vector SVG, NO Emojis)
@@ -158,10 +158,18 @@ export default function LiveTracking() {
     }
   }, [location.search]);
 
-  // Auto-tick every 10s to re-evaluate presence in real time as heartbeats expire
+  // Auto-tick every 10s + re-render immediately when Firestore server clock offset calibrates
   useEffect(() => {
+    if (!isServerClockSynced()) {
+      syncFirestoreServerClock().catch(() => {});
+    }
     const timer = setInterval(() => setTick(t => t + 1), 10000);
-    return () => clearInterval(timer);
+    const onClockSync = () => setTick(t => t + 1);
+    window.addEventListener('subai_server_clock_synced', onClockSync);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('subai_server_clock_synced', onClockSync);
+    };
   }, []);
 
   useEffect(() => {
@@ -179,20 +187,7 @@ export default function LiveTracking() {
           if (!existing) {
             empMap.set(key, item);
           } else {
-            const canonical = (existing.idNum && existing.idNum !== 'N/A') ? existing : ((item.idNum && item.idNum !== 'N/A') ? item : existing);
-            const other = canonical === existing ? item : existing;
-            empMap.set(key, {
-              ...other,
-              ...canonical,
-              isOnline: canonical.isOnline !== undefined ? canonical.isOnline : other.isOnline,
-              status: canonical.status || other.status,
-              attendanceStatus: canonical.attendanceStatus || other.attendanceStatus,
-              lastCheckIn: canonical.lastCheckIn || other.lastCheckIn,
-              lastCheckOut: canonical.lastCheckOut || other.lastCheckOut,
-              lat: canonical.lat ?? other.lat,
-              lng: canonical.lng ?? other.lng,
-              lastActive: canonical.lastActive || other.lastActive,
-            });
+            empMap.set(key, mergeDuplicateEmployeeRecords(existing, item));
           }
         });
         const dedupedList = Array.from(empMap.values());
@@ -255,10 +250,16 @@ export default function LiveTracking() {
     }
   }, [activeEmployees, selected]);
 
+  const onlineEmployees = activeEmployees.filter(emp => isEmployeeOnline(emp) || isLiveTrackableStatus(getStatus(emp)));
+
   const filtered = activeEmployees.filter(emp => {
     const matchS = emp.name?.toLowerCase().includes(search.toLowerCase()) || emp.idNum?.includes(search);
     const effStatus = getStatus(emp);
-    const matchF = filter === 'all' || effStatus.toLowerCase().replace(' ', '') === filter.toLowerCase().replace(' ', '');
+    const matchF =
+      filter === 'all' ||
+      (filter === 'online'
+        ? (isEmployeeOnline(emp) || isLiveTrackableStatus(effStatus))
+        : effStatus.toLowerCase().replace(' ', '') === filter.toLowerCase().replace(' ', ''));
     return matchS && matchF;
   });
 
@@ -274,7 +275,7 @@ export default function LiveTracking() {
     }
     return { ...emp, lat, lng };
   }).filter(e => e.lat && e.lng);
-  const onlineCount = activeEmployees.length;
+  const onlineCount = onlineEmployees.length;
   const filteredOnlineCount = filtered.length;
 
   // Google Maps Tile Layers
@@ -288,7 +289,7 @@ export default function LiveTracking() {
     { id: 'all', label: 'All Active', icon: Users, color: '#1E8E3E', count: activeEmployees.length },
     { id: 'onsite', label: 'On Site', icon: MapPin, color: '#1E8E3E', count: activeEmployees.filter(e => getStatus(e) === 'On Site').length },
     { id: 'onduty', label: 'On Duty', icon: Activity, color: '#1E8E3E', count: activeEmployees.filter(e => getStatus(e) === 'On Duty').length },
-    { id: 'online', label: 'Online', icon: Wifi, color: '#10B981', count: activeEmployees.filter(e => getStatus(e) === 'Online').length },
+    { id: 'online', label: 'Online', icon: Wifi, color: '#10B981', count: onlineEmployees.length },
     { id: 'intransit', label: 'In Transit', icon: Truck, color: '#F59E0B', count: activeEmployees.filter(e => getStatus(e) === 'In Transit').length },
   ];
 

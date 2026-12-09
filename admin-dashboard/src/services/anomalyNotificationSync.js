@@ -19,6 +19,7 @@ import {
   serverTimestamp,
 } from '../firebase';
 import { DEFAULT_COMPANY_ID, recordMatchesCompany } from '../utils/companyContext';
+import { isEmployeeOnline } from '../utils/statusUtils';
 
 const NOTIFIED_KEY = 'subai_notified_anomalies';
 const CLOSED_STATUSES = ['Resolved', 'Dismissed'];
@@ -271,10 +272,8 @@ export function startAnomalyNotificationSync(onNewAlert, activeCompanyId = 'ALL'
           const isActivelyOnDuty = (rawStatus === 'On Duty' || rawStatus === 'On Site') && emp.isOnline !== false;
           if (!isActivelyOnDuty) return;
 
-          // Ensure GPS heartbeat is fresh (within last 3 minutes, tolerating small phone/PC clock skew)
-          const lastActiveMs = toMillis(emp.lastHeartbeatAt || emp.lastHeartbeat || emp.lastActive || emp.lastLocationUpdate);
-          const hbDiff = Date.now() - lastActiveMs;
-          if (hbDiff > 180000 || hbDiff < -300000) return;
+          // Ensure GPS heartbeat is fresh (server-clock calibrated via statusUtils)
+          if (!isEmployeeOnline(emp)) return;
 
           const shiftStrRaw = (emp.shift || emp.scheduledShift || emp.shiftTime || '').toString().trim();
           const shiftStr = shiftStrRaw.toLowerCase();

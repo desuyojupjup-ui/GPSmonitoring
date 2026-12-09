@@ -1,5 +1,5 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
-import { observeEmployeeHeartbeats } from './utils/statusUtils';
+import { observeEmployeeHeartbeats, setServerClockOffsetMs } from './utils/statusUtils';
 import {
   getAuth,
   signInWithEmailAndPassword as realSignInWithEmailAndPassword,
@@ -20,6 +20,7 @@ import {
   limit as realLimit,
   getDocs as realGetDocs,
   getDoc as realGetDoc,
+  getDocFromServer as realGetDocFromServer,
   onSnapshot as realOnSnapshot,
   addDoc as realAddDoc,
   updateDoc as realUpdateDoc,
@@ -244,12 +245,52 @@ export async function syncUserProfileForSecurityRules(authUid, account, { force 
     await realSetDoc(realDoc(db, 'user_profiles', authUid), profileDoc, { merge: true });
     if (isCurrentUid) {
       _lastSyncedProfileKey = syncKey;
+      syncFirestoreServerClock().catch(() => {});
     }
     return true;
   } catch (err) {
     console.warn('[SubAi Auth] user_profiles sync notice:', err?.code || err?.message);
     return false;
   }
+}
+
+// Calibrate browser clock against Google Cloud Firestore's authoritative serverTimestamp()
+// so severe PC-vs-phone/server clock offsets (even months apart) never make active staff appear Offline.
+let _clockSyncPromise = null;
+export async function syncFirestoreServerClock({ force = false } = {}) {
+  if (!isRealFirebaseConfigured || !db) return null;
+  if (_clockSyncPromise && !force) return _clockSyncPromise;
+  _clockSyncPromise = (async () => {
+    try {
+      const authUser = await ensureAdminAuthSession().catch(() => null);
+      const uid = authUser?.uid || auth?.currentUser?.uid;
+      if (!uid) return null;
+      const ref = realDoc(db, 'user_profiles', uid);
+      const t0 = Date.now();
+      await realSetDoc(ref, { lastClockSyncAt: realServerTimestamp() }, { merge: true });
+      const snap = await realGetDocFromServer(ref).catch(() => realGetDoc(ref));
+      const t1 = Date.now();
+      const ts = snap?.exists && snap.exists() ? (snap.data()?.lastClockSyncAt || snap.data()?.updatedAt) : null;
+      let serverMs = 0;
+      if (ts && typeof ts.toDate === 'function') {
+        serverMs = ts.toDate().getTime();
+      } else if (ts && typeof ts.seconds === 'number') {
+        serverMs = ts.seconds * 1000 + Math.floor((ts.nanoseconds || 0) / 1e6);
+      }
+      if (serverMs > 1000000000000) {
+        const midpointLocalMs = Math.round((t0 + t1) / 2);
+        const offsetMs = serverMs - midpointLocalMs;
+        setServerClockOffsetMs(offsetMs);
+        return offsetMs;
+      }
+    } catch (err) {
+      console.warn('[SubAi Clock] Firestore server clock sync notice:', err?.code || err?.message);
+    } finally {
+      _clockSyncPromise = null;
+    }
+    return null;
+  })();
+  return _clockSyncPromise;
 }
 
 // Re-verify & heal user_profiles/{auth.currentUser.uid} from authoritative Firestore 'users' doc

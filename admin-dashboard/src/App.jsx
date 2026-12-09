@@ -28,7 +28,7 @@ import FloatingChatButton from './components/FloatingChatButton';
 
 import { isPathAllowedForUser, isDeveloper } from './utils/roles';
 import { CompanyProvider } from './utils/companyContext';
-import { db, auth, collection, onSnapshot, query, where, signOut as fbSignOut, ensureAdminAuthSession, syncUserProfileForSecurityRules } from './firebase';
+import { db, auth, collection, onSnapshot, query, where, signOut as fbSignOut, ensureAdminAuthSession, syncUserProfileForSecurityRules, syncFirestoreServerClock } from './firebase';
 
 const RoleRoute = ({ path, element, user }) => {
   if (!isPathAllowedForUser(user, path)) {
@@ -60,7 +60,9 @@ function AppContent() {
   // Guarantee active Firebase Auth session on browser refresh & live-sync current user's role/permissions/companyId from Firestore
   useEffect(() => {
     if (!user?.email) return;
-    ensureAdminAuthSession().catch(() => {});
+    ensureAdminAuthSession()
+      .then(() => syncFirestoreServerClock({ force: true }))
+      .catch(() => {});
 
     const cleanEmail = user.email.trim().toLowerCase();
     let unsub = () => {};

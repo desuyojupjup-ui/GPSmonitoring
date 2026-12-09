@@ -63,9 +63,14 @@ class PresenceService {
       try {
         const emailSnap = await getDocs(query(collection(db, 'employees'), where('email', '==', email)));
         if (emailSnap && !emailSnap.empty) {
-          const matchDoc = emailSnap.docs[0];
+          // Prefer canonical doc carrying idNum so mobile and admin always target the same employee record
+          const matchDoc = emailSnap.docs.find((d) => {
+            const dData = d.data() || {};
+            return dData.idNum && dData.idNum !== 'N/A';
+          }) || emailSnap.docs[0];
           const matchData = matchDoc.data() || {};
           this.currentEmployeeId = matchDoc.id;
+          this.duplicateEmployeeIds = emailSnap.docs.map((d) => d.id).filter((id) => id !== matchDoc.id);
           const resolvedCompanyId = matchData.companyId || targetUser?.companyId || 'company_default';
           setMobileCompanyScope(resolvedCompanyId);
           this.currentUser = {
@@ -231,6 +236,11 @@ class PresenceService {
     if (empId && !String(empId).startsWith('emp_current')) {
       try {
         await updateDoc(doc(db, 'employees', empId), payload);
+        if (Array.isArray(this.duplicateEmployeeIds) && this.duplicateEmployeeIds.length > 0) {
+          this.duplicateEmployeeIds.forEach((extraId) => {
+            updateDoc(doc(db, 'employees', extraId), payload).catch(() => {});
+          });
+        }
       } catch (e) {
         const msg = String(e?.message || '').toLowerCase();
         const code = e?.code || '';

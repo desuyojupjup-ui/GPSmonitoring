@@ -858,6 +858,8 @@ export default function AttendanceScreen({ navigation, route, user: propUser }) 
             locationUnavailableSince: null,
             speed: 0,
             lastCheckOut: Date.now(),
+            lastCheckOutAssignmentId: activeAssignmentRef.current?.originalId || activeAssignmentRef.current?.id || null,
+            lastCheckOutAssignmentVersion: activeAssignmentRef.current?.assignmentVersion || activeAssignmentRef.current?.updatedAt || null,
             lastActive: Date.now(),
             isOnline: true
           }).catch(() => { });
