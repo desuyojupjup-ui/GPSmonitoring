@@ -112,12 +112,29 @@ export default function ReportsPage() {
   // Pure Firestore attendance collection data (NO sample data)
   const displayReports = attendance;
 
+  const resolveEmployeeIdNumber = (row) => {
+    if (!row) return 'N/A';
+    if (row.idNum && String(row.idNum).trim()) return String(row.idNum).trim();
+    const rEmail = String(row.email || row.employeeEmail || '').trim().toLowerCase();
+    const rEmpId = String(row.employeeId || row.employee_id || row.empId || row.employeeUid || '').trim().toLowerCase();
+    const rName = String(row.employee_name || row.employeeName || row.name || '').trim().toLowerCase();
+    const matched = employees.find((e) => {
+      if (!e) return false;
+      const eEmail = String(e.email || '').trim().toLowerCase();
+      const eIds = [e.id, e.idNum, e.uid].filter(Boolean).map((v) => String(v).trim().toLowerCase());
+      const eName = String(e.name || '').trim().toLowerCase();
+      return (rEmail && eEmail && rEmail === eEmail) || (rEmpId && eIds.includes(rEmpId)) || (rName && eName && rName === eName);
+    });
+    return matched?.idNum || 'N/A';
+  };
+
   // Filtered dataset based strictly on real attendance records
   const filteredReports = displayReports.filter(a => {
     const empName = (a.employee_name || a.employeeName || '').toLowerCase();
+    const empIdNum = resolveEmployeeIdNumber(a).toLowerCase();
     const siteName = (a.site_name || a.site || '').toLowerCase();
     const queryStr = search.toLowerCase();
-    const matchesSearch = empName.includes(queryStr) || siteName.includes(queryStr) || (a.status || '').toLowerCase().includes(queryStr);
+    const matchesSearch = empName.includes(queryStr) || empIdNum.includes(queryStr) || siteName.includes(queryStr) || (a.status || '').toLowerCase().includes(queryStr);
     
     let matchesType = true;
     if (reportType === 'fixed') matchesType = (a.workType || '').toLowerCase().includes('fixed') || !a.workType;
@@ -178,9 +195,9 @@ export default function ReportsPage() {
       return showToast('Export Notice', 'No attendance report records available to export.', 'warning');
     }
 
-    const headers = ['Report ID,Employee Name,Work Type,Site / Route,Visited Sites,Unvisited Sites,Check In,Check Out,Duration,Status,Date\n'];
+    const headers = ['Employee ID Number,Employee Name,Work Type,Site / Route,Visited Sites,Unvisited Sites,Check In,Check Out,Duration,Status,Date\n'];
     const rows = filteredReports.map(r => [
-      `"${r.id || ''}"`,
+      `"${resolveEmployeeIdNumber(r)}"`,
       `"${r.employee_name || r.employeeName || ''}"`,
       `"${r.workType || 'Fixed Site Employee'}"`,
       `"${r.site_name || r.site || ''}"`,
@@ -367,21 +384,22 @@ export default function ReportsPage() {
             <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
               <thead style={{ background: '#F8FAFC' }}>
                 <tr style={{ borderBottom: '1px solid #E2E8F0' }}>
-                  {['EMPLOYEE', 'SITE', 'CHECK IN', 'CHECK OUT', 'DURATION', 'STATUS', 'ACTION'].map(h => (
-                    <th key={h} style={{ padding: '12px 18px', textAlign: 'left', color: '#64748B', fontWeight: 700, fontSize: 11, letterSpacing: '0.05em' }}>{h}</th>
+                  {['EMPLOYEE', 'ID NUMBER', 'SITE', 'CHECK IN', 'CHECK OUT', 'DURATION', 'STATUS', 'ACTION'].map(h => (
+                    <th key={h} style={{ padding: '12px 18px', textAlign: 'left', color: '#64748B', fontWeight: 700, fontSize: 11, letterSpacing: '0.05em', whiteSpace: 'nowrap' }}>{h}</th>
                   ))}
                 </tr>
               </thead>
               <tbody>
                 {filteredReports.length === 0 && (
                   <tr>
-                    <td colSpan={7} style={{ textAlign: 'center', padding: '45px 20px', color: '#94A3B8', fontSize: 13, fontWeight: 500 }}>
+                    <td colSpan={8} style={{ textAlign: 'center', padding: '45px 20px', color: '#94A3B8', fontSize: 13, fontWeight: 500 }}>
                       No reports logged yet.
                     </td>
                   </tr>
                 )}
                 {filteredReports.map((row, i) => {
                   const statusStyle = STATUS_STYLES[row.status] || STATUS_STYLES['Offline'];
+                  const empIdNumber = resolveEmployeeIdNumber(row);
                   return (
                     <tr
                       key={row.id || i}
@@ -391,7 +409,9 @@ export default function ReportsPage() {
                     >
                       <td style={{ padding: '12px 18px' }}>
                         <div style={{ fontWeight: 700, color: '#0F172A' }}>{row.employee_name || row.employeeName || 'Unknown Employee'}</div>
-                        <div style={{ fontSize: 11, color: '#64748B', marginTop: 2 }}>ID: #{row.id || `REP-${i + 1}`}</div>
+                      </td>
+                      <td style={{ padding: '12px 18px', color: '#374151', fontWeight: 600, whiteSpace: 'nowrap' }}>
+                        {empIdNumber}
                       </td>
                       <td style={{ padding: '12px 18px' }}>
                         <div style={{ fontWeight: 600, color: '#334155' }}>{row.site_name || row.site || '—'}</div>
@@ -608,7 +628,7 @@ export default function ReportsPage() {
             <div style={{ padding: '20px 24px', background: '#0F172A', color: 'white', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <div>
                 <h3 style={{ fontSize: 16, fontWeight: 800, margin: 0 }}>Attendance Report Details</h3>
-                <p style={{ fontSize: 11, color: '#94A3B8', margin: '2px 0 0 0' }}>Record ID: {selectedReport.id || 'REP-001'}</p>
+                <p style={{ fontSize: 11, color: '#94A3B8', margin: '2px 0 0 0' }}>Employee ID: {resolveEmployeeIdNumber(selectedReport)}</p>
               </div>
               <button onClick={() => setSelectedReport(null)} style={{ background: 'transparent', border: 'none', color: '#94A3B8', cursor: 'pointer' }}><X size={18} /></button>
             </div>
