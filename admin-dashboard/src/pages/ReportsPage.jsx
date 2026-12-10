@@ -410,8 +410,20 @@ export default function ReportsPage() {
                       <td style={{ padding: '12px 18px' }}>
                         <div style={{ fontWeight: 700, color: '#0F172A' }}>{row.employee_name || row.employeeName || 'Unknown Employee'}</div>
                       </td>
-                      <td style={{ padding: '12px 18px', color: '#374151', fontWeight: 600, whiteSpace: 'nowrap' }}>
-                        {empIdNumber}
+                      <td style={{ padding: '12px 18px', whiteSpace: 'nowrap' }}>
+                        <span style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          padding: '3px 9px',
+                          borderRadius: 8,
+                          fontSize: 11.5,
+                          fontWeight: 700,
+                          background: String(row.workType || '').toLowerCase().includes('mobile') ? '#FFFBEB' : '#EFF6FF',
+                          color: String(row.workType || '').toLowerCase().includes('mobile') ? '#B45309' : '#1D4ED8',
+                          border: `1px solid ${String(row.workType || '').toLowerCase().includes('mobile') ? '#FDE68A' : '#BFDBFE'}`,
+                        }}>
+                          {empIdNumber}
+                        </span>
                       </td>
                       <td style={{ padding: '12px 18px' }}>
                         <div style={{ fontWeight: 600, color: '#334155' }}>{row.site_name || row.site || '—'}</div>

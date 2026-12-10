@@ -480,9 +480,29 @@ export default function Employees() {
 
   const location = useLocation();
 
+  const suggestNextEmployeeId = (workType, empList = employees) => {
+    const isMobile = String(workType || '').toLowerCase().includes('mobile');
+    const prefix = isMobile ? 'MOB' : 'FIX';
+    const usedNums = new Set();
+    let typeCount = 0;
+    (empList || []).forEach((e) => {
+      const eIsMobile = String(e.workType || '').toLowerCase().includes('mobile');
+      if (eIsMobile === isMobile) typeCount += 1;
+      const raw = String(e.idNum || '').trim().toUpperCase();
+      const m = raw.match(new RegExp(`^${prefix}-(\\d+)$`));
+      if (m) usedNums.add(parseInt(m[1], 10));
+    });
+    let next = Math.max(1, typeCount + 1);
+    while (usedNums.has(next)) next += 1;
+    return `${prefix}-${next}`;
+  };
+
   const openAdd  = () => { 
+    const defaultWorkType = wtFilter === 'Mobile Field Employee' ? 'Mobile Field Employee' : 'Fixed Site Employee';
     setForm({ 
       ...EMPTY, 
+      workType: defaultWorkType,
+      idNum: suggestNextEmployeeId(defaultWorkType, employees),
       username: '',
       assignedSite: '',
       assignedSites: [],
@@ -746,19 +766,65 @@ export default function Employees() {
           {/* Left: Data Table */}
           <div className="widget" style={{ padding:0, overflow:'hidden' }}>
 
+            {/* Category Filter Tabs: All / Fixed Site / Mobile Field (Separated Fixed vs Mobile ID Series) */}
+            <div style={{ display: 'flex', gap: 8, padding: '14px 16px 10px', borderBottom: '1px solid #F1F5F9', background: '#FAFBFC', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between' }}>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                {[
+                  { key: 'All', label: 'All Employees', count: employees.length, icon: Users, activeBg: '#1E5ADB', activeText: '#FFFFFF', inactiveBg: '#FFFFFF', inactiveBorder: '#E2E8F0' },
+                  { key: 'Fixed Site Employee', label: 'Fixed Site (FIX)', count: fixedCount, icon: Building2, activeBg: '#1E40AF', activeText: '#FFFFFF', inactiveBg: '#EFF6FF', inactiveBorder: '#BFDBFE' },
+                  { key: 'Mobile Field Employee', label: 'Mobile Field (MOB)', count: mobileCount, icon: Truck, activeBg: '#D97706', activeText: '#FFFFFF', inactiveBg: '#FFFBEB', inactiveBorder: '#FDE68A' },
+                ].map((tab) => {
+                  const IconComp = tab.icon;
+                  const isActive = wtFilter === tab.key;
+                  return (
+                    <button
+                      key={tab.key}
+                      type="button"
+                      onClick={() => { setWtFilter(tab.key); setPage(1); }}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 7,
+                        padding: '7px 13px',
+                        borderRadius: 10,
+                        border: isActive ? `1.5px solid ${tab.activeBg}` : `1px solid ${tab.inactiveBorder}`,
+                        background: isActive ? tab.activeBg : tab.inactiveBg,
+                        color: isActive ? tab.activeText : '#334155',
+                        fontSize: 12.5,
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                        transition: 'all 0.15s ease',
+                        boxShadow: isActive ? '0 2px 8px rgba(30, 64, 175, 0.18)' : 'none',
+                      }}
+                    >
+                      <IconComp size={14} />
+                      <span>{tab.label}</span>
+                      <span style={{
+                        fontSize: 11,
+                        fontWeight: 800,
+                        padding: '1px 7px',
+                        borderRadius: 20,
+                        background: isActive ? 'rgba(255,255,255,0.22)' : 'rgba(15,23,42,0.08)',
+                        color: isActive ? '#FFFFFF' : '#334155',
+                      }}>
+                        {tab.count}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+              <div style={{ fontSize: 11.5, color: '#64748B', fontWeight: 500 }}>
+                Separate ID series: <strong>FIX-</strong> (Fixed) &amp; <strong>MOB-</strong> (Mobile)
+              </div>
+            </div>
+
             {/* Toolbar */}
             <div style={{ display:'flex', gap:10, padding:16, borderBottom:'1px solid #F3F4F6', alignItems:'center', flexWrap:'wrap' }}>
               <div style={{ flex:1, display:'flex', alignItems:'center', gap:8, border:'1px solid #E5E7EB', borderRadius:6, padding:'8px 12px', minWidth:200 }}>
                 <Search size={14} color="#9CA3AF" />
-                <input placeholder="Search name or ID..." value={search} onChange={e => setSearch(e.target.value)}
+                <input placeholder="Search name or ID (e.g. FIX-1, MOB-1)..." value={search} onChange={e => setSearch(e.target.value)}
                   style={{ border:'none', outline:'none', width:'100%', fontSize:13, color:'#374151' }} />
               </div>
-              <select value={wtFilter} onChange={e => setWtFilter(e.target.value)}
-                style={{ padding:'9px 12px', border:'1px solid #E5E7EB', borderRadius:6, fontSize:13, color:'#374151', outline:'none', background:'white' }}>
-                <option value="All">All Types</option>
-                <option value="Fixed Site Employee">Fixed Site</option>
-                <option value="Mobile Field Employee">Mobile Field</option>
-              </select>
 
               {selectedIds.length > 0 && (
                 <button
@@ -845,7 +911,21 @@ export default function Employees() {
                             </div>
                           </div>
                         </td>
-                        <td style={{ padding:'12px 14px', color:'#374151', fontWeight:500 }}>{emp.idNum || 'N/A'}</td>
+                        <td style={{ padding:'12px 14px', whiteSpace:'nowrap' }}>
+                          <span style={{
+                            display:'inline-flex',
+                            alignItems:'center',
+                            padding:'3px 9px',
+                            borderRadius:8,
+                            fontSize:11.5,
+                            fontWeight:700,
+                            background: emp.workType === 'Mobile Field Employee' ? '#FFFBEB' : '#EFF6FF',
+                            color: emp.workType === 'Mobile Field Employee' ? '#B45309' : '#1D4ED8',
+                            border: `1px solid ${emp.workType === 'Mobile Field Employee' ? '#FDE68A' : '#BFDBFE'}`,
+                          }}>
+                            {emp.idNum || 'N/A'}
+                          </span>
+                        </td>
                         <td style={{ padding:'12px 14px', color:'#374151' }}>
                           <div>{emp.org || 'Operations'}</div>
                           <div style={{ fontSize:11, color:'#6B7280' }}>{emp.type || 'Field Staff'}</div>
@@ -1311,7 +1391,7 @@ export default function Employees() {
                         type="text"
                         value={form.idNum || ''}
                         onChange={e => { setSaveError(''); setForm(p => ({ ...p, idNum: e.target.value })); }}
-                        placeholder="e.g. EMP-1001"
+                        placeholder={form.workType === 'Mobile Field Employee' ? 'e.g. MOB-1' : 'e.g. FIX-1'}
                         style={{
                           width: '100%', padding: '10px 14px 10px 38px', borderRadius: 12,
                           border: duplicateIdEmployee ? '1.5px solid #EF4444' : (cleanIdNum ? '1.5px solid #10B981' : '1.5px solid #E2E8F0'),
@@ -1442,7 +1522,16 @@ export default function Employees() {
                     value={form.workType || 'Fixed Site Employee'}
                     onChange={e => {
                       const wt = e.target.value;
-                      setForm(p => ({ ...p, workType: wt, geofenceRadius: wt === 'Fixed Site Employee' ? (p.geofenceRadius || 20) : 100 }));
+                      setForm(p => {
+                        const curId = String(p.idNum || '').trim().toUpperCase();
+                        const shouldAutoSwitchId = !editId && (!curId || /^(FIX|MOB|EMP)-\d+$/.test(curId));
+                        return {
+                          ...p,
+                          workType: wt,
+                          idNum: shouldAutoSwitchId ? suggestNextEmployeeId(wt, employees) : p.idNum,
+                          geofenceRadius: wt === 'Fixed Site Employee' ? (p.geofenceRadius || 20) : 100,
+                        };
+                      });
                     }}
                     style={{ width: '100%', padding: '10px 14px', borderRadius: 12, border: '1.5px solid #E2E8F0', fontSize: 13, outline: 'none', background: '#FFFFFF', boxSizing: 'border-box', color: '#0F172A', fontWeight: 600 }}
                   >
