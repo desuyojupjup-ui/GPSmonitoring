@@ -3,7 +3,7 @@ import { useLocation } from 'react-router-dom';
 import { Download, FileText, Calendar, Users, MapPin, CheckCircle, Search, Filter, ChevronDown, Clock, XCircle, StopCircle, RefreshCw, Trash2, Activity, ShieldCheck, TrendingUp, UserCheck, Smile, Award, AlertTriangle } from 'lucide-react';
 import { db, collection, onSnapshot, query, limit, deleteDoc, doc } from '../firebase';
 import { isAssignmentEnded } from './Assignments';
-import { hasActiveSiteAssignment, hasActiveShiftSchedule } from '../utils/statusUtils';
+import { hasActiveSiteAssignment, hasActiveShiftSchedule, isEmployeeOnline, observeEmployeeHeartbeats } from '../utils/statusUtils';
 import { showToast, showConfirmDelete } from '../utils/toast';
 import { useCompany } from '../utils/companyContext';
 import { ResponsiveContainer, PieChart, Pie, Cell, AreaChart, Area, XAxis, YAxis, Tooltip, CartesianGrid } from 'recharts';
@@ -61,6 +61,8 @@ const STATUS_STYLES = {
   'Late Checkout':     { bg: '#F5F3FF', color: '#6D28D9', dot: '#7C3AED' },
   'On Site':           { bg: '#D1FAE5', color: '#065F46', dot: '#10B981' },
   'On Duty':           { bg: '#DBEAFE', color: '#1E40AF', dot: '#3B82F6' },
+  'Online':            { bg: '#CCFBF1', color: '#0F766E', dot: '#14B8A6' },
+  'Upcoming':          { bg: '#FEF3C7', color: '#92400E', dot: '#F59E0B' },
   'Checked In':        { bg: '#DBEAFE', color: '#1E40AF', dot: '#3B82F6' },
   'In Transit':        { bg: '#FEF3C7', color: '#92400E', dot: '#F59E0B' },
   'Late':              { bg: '#FEF3C7', color: '#92400E', dot: '#F59E0B' },
@@ -359,6 +361,29 @@ export function matchesAttendanceStatusFilter(rec, statusFilter = 'all') {
   return true;
 }
 
+export function matchesAttendanceLifecycleFilter(rec, lifecycleFilter = 'all') {
+  if (!rec || lifecycleFilter === 'all') return true;
+  const st = String(rec.status || '').trim().toLowerCase();
+  const hasOut = Boolean(rec.check_out && rec.check_out !== '—');
+
+  if (lifecycleFilter === 'upcoming') {
+    return st === 'upcoming' || Boolean(rec.isUpcomingSchedule);
+  }
+  if (lifecycleFilter === 'onduty') {
+    return ['on duty', 'on site', 'checked in', 'in transit'].includes(st) && !hasOut;
+  }
+  if (lifecycleFilter === 'completed') {
+    return ['completed', 'late checkout'].includes(st) || hasOut;
+  }
+  if (lifecycleFilter === 'online') {
+    return rec._isEmployeeOnline === true || st === 'online';
+  }
+  if (lifecycleFilter === 'offline') {
+    return rec._isEmployeeOnline !== true || st === 'offline';
+  }
+  return true;
+}
+
 export default function Attendance() {
   const { matchesCompany } = useCompany();
   const [rawAttendance, setRawAttendance] = useState([]);
@@ -373,12 +398,17 @@ export default function Attendance() {
     return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}`;
   });
   const [statusFilter, setStatusFilter] = useState('all'); // 'all' | 'present' | 'late' | 'absent' | 'onsite' | 'checkedout'
+  const [lifecycleFilter, setLifecycleFilter] = useState('all'); // 'all' | 'upcoming' | 'onduty' | 'completed' | 'offline' | 'online'
   const [loading, setLoading] = useState(true);
 
   const attendance = React.useMemo(() => rawAttendance.filter(a => matchesCompany(a._raw || a)), [rawAttendance, matchesCompany]);
   const assignments = React.useMemo(() => rawAssignments.filter(matchesCompany), [rawAssignments, matchesCompany]);
   const employees = React.useMemo(() => rawEmployees.filter(matchesCompany), [rawEmployees, matchesCompany]);
   const sites = React.useMemo(() => rawSites.filter(matchesCompany), [rawSites, matchesCompany]);
+
+  useEffect(() => {
+    observeEmployeeHeartbeats(employees);
+  }, [employees]);
 
   const location = useLocation();
 
@@ -828,7 +858,10 @@ export default function Attendance() {
             row = { ...row, verification: rawRec.inFence === false ? 'GPS Geofence' : 'GPS Check-In' };
           }
         }
-        return row;
+        return {
+          ...row,
+          _isEmployeeOnline: matchedEmp ? isEmployeeOnline(matchedEmp) : false,
+        };
       });
     const existingKeys = new Set();
     list.forEach(a => {
@@ -883,31 +916,111 @@ export default function Attendance() {
         if (!hasExistingCheckIn && !existingKeys.has(matchKey1) && !existingKeys.has(autoId)) {
           existingKeys.add(matchKey1);
           existingKeys.add(autoId);
-          list.push(normalizeRecord({
-            id: autoId,
-            assignmentId: asgId,
-            employee_name: eName || '—',
-            employeeName: eName || '—',
-            employee_id: eId,
-            employeeId: eId,
-            email: eMail,
-            site_name: siteName,
-            siteName: siteName,
-            site: siteName,
-            check_in: 'Missed (No Check-in)',
-            check_in_time: '—',
-            check_in_date: formattedDate,
-            check_out: '—',
-            check_out_time: '—',
-            check_out_date: '',
-            duration: '0m',
-            status: 'Missed Shift',
-            verification: 'No Show',
-            shift: asg.shift || asg.shiftTime || '',
-            inFence: false,
-            isMissedShift: true,
-            createdAt: asg.createdAt || Date.now()
-          }));
+          const matchedMissedEmp = employees.find(e => {
+            if (!e) return false;
+            const eEmail = String(e.email || '').trim().toLowerCase();
+            const eIds = [e.id, e.idNum, e.uid].filter(Boolean).map(v => String(v).trim().toLowerCase());
+            const eName = String(e.name || '').trim().toLowerCase();
+            return (eMail && eEmail && eMail.toLowerCase() === eEmail) || (eId && eIds.includes(String(eId).trim().toLowerCase())) || (eName && eName && eName.toLowerCase() === eName);
+          });
+          list.push({
+            ...normalizeRecord({
+              id: autoId,
+              assignmentId: asgId,
+              employee_name: eName || '—',
+              employeeName: eName || '—',
+              employee_id: eId,
+              employeeId: eId,
+              email: eMail,
+              site_name: siteName,
+              siteName: siteName,
+              site: siteName,
+              check_in: 'Missed (No Check-in)',
+              check_in_time: '—',
+              check_in_date: formattedDate,
+              check_out: '—',
+              check_out_time: '—',
+              check_out_date: '',
+              duration: '0m',
+              status: 'Missed Shift',
+              verification: 'No Show',
+              shift: asg.shift || asg.shiftTime || '',
+              inFence: false,
+              isMissedShift: true,
+              createdAt: asg.createdAt || Date.now()
+            }),
+            _isEmployeeOnline: matchedMissedEmp ? isEmployeeOnline(matchedMissedEmp) : false,
+          });
+        }
+      } else if (!ended && rawStatus !== 'completed' && !asg.hasCheckIn) {
+        const asgId = asg.id;
+        const upId = `att_upcoming_${asgId}`;
+        const eName = (asg.empName || asg.employeeName || '').trim();
+        const eId = asg.empId || asg.employeeId || '';
+        const eMail = asg.empEmail || asg.employeeEmail || '';
+        const siteName = asg.site || asg.siteName || (Array.isArray(asg.assignedSites) ? asg.assignedSites.join(', ') : 'Assigned Site');
+        const rawDate = asg.assignDate || asg.scheduleDate || asg.date || '';
+
+        let formattedDate = rawDate;
+        if (rawDate) {
+          const d = new Date(rawDate);
+          if (!isNaN(d.getTime())) {
+            formattedDate = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+          }
+        } else {
+          formattedDate = now.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+        }
+
+        const hasExistingCheckIn = list.some(a => {
+          const aStatus = (a.status || '').toLowerCase();
+          const isPresent = ['on site', 'checked in', 'on duty', 'completed', 'late checkout', 'present', 'missed check-out'].includes(aStatus);
+          const sameAsg = a.assignmentId === asgId || a.id === asgId;
+          const sameEmpDay = eName && (a.employee_name || '').trim().toLowerCase() === eName.toLowerCase() &&
+            String(a.check_in_date || '').trim().toLowerCase() === String(formattedDate || '').trim().toLowerCase();
+          return (sameAsg || sameEmpDay) && isPresent;
+        });
+
+        const matchKey1 = `asg_${asgId}`;
+        if (!hasExistingCheckIn && !existingKeys.has(matchKey1) && !existingKeys.has(upId)) {
+          existingKeys.add(matchKey1);
+          existingKeys.add(upId);
+          const matchedUpEmp = employees.find(e => {
+            if (!e) return false;
+            const eEmail = String(e.email || '').trim().toLowerCase();
+            const eIds = [e.id, e.idNum, e.uid].filter(Boolean).map(v => String(v).trim().toLowerCase());
+            const eNm = String(e.name || '').trim().toLowerCase();
+            return (eMail && eEmail && eMail.toLowerCase() === eEmail) || (eId && eIds.includes(String(eId).trim().toLowerCase())) || (eName && eNm && eName.toLowerCase() === eNm);
+          });
+          const shiftLabel = asg.shift || asg.shiftTime || (asg.shiftStart && asg.shiftEnd ? `${asg.shiftStart} - ${asg.shiftEnd}` : '');
+          const startLabel = asg.shiftStart || (shiftLabel ? String(shiftLabel).split(/\s*[-~]|(?:\s+to\s+)\s*/i)[0]?.trim() : '') || 'Scheduled';
+          list.push({
+            ...normalizeRecord({
+              id: upId,
+              assignmentId: asgId,
+              employee_name: eName || '—',
+              employeeName: eName || '—',
+              employee_id: eId,
+              employeeId: eId,
+              email: eMail,
+              site_name: siteName,
+              siteName: siteName,
+              site: siteName,
+              date: rawDate || now.toISOString(),
+              check_in: startLabel,
+              check_in_time: startLabel,
+              check_in_date: formattedDate,
+              check_out: '—',
+              check_out_time: '—',
+              check_out_date: '',
+              duration: '—',
+              status: 'Upcoming',
+              verification: 'Scheduled',
+              shift: shiftLabel,
+              createdAt: asg.createdAt || Date.now()
+            }),
+            isUpcomingSchedule: true,
+            _isEmployeeOnline: matchedUpEmp ? isEmployeeOnline(matchedUpEmp) : false,
+          });
         }
       }
     });
@@ -934,6 +1047,7 @@ export default function Attendance() {
               verification: emp.geofenceStatus === 'Outside Assigned Site' ? 'GPS Geofence' : (empHasFace ? 'Verified' : 'GPS Check-In')
             }),
             isSyntheticEmployeeRow: true,
+            _isEmployeeOnline: isEmployeeOnline(emp),
           });
         }
       }
@@ -948,9 +1062,10 @@ export default function Attendance() {
     return combinedAttendance.filter(a => matchesAttendanceDateFilter(a, dateFilter, specificMonth, now));
   }, [combinedAttendance, dateFilter, specificMonth]);
 
-  // Requirement 11: Filter table rows by clicked Status Card/Pill + Search query
+  // Requirement 11: Filter table rows by clicked Status Card/Pill + Lifecycle Dropdown + Search query
   const filteredAtt = dateFilteredAttendance.filter(a => {
     if (!matchesAttendanceStatusFilter(a, statusFilter)) return false;
+    if (!matchesAttendanceLifecycleFilter(a, lifecycleFilter)) return false;
     const q = search.toLowerCase();
     return (
       (a.employee_name || '').toLowerCase().includes(q) ||
@@ -1075,6 +1190,11 @@ export default function Attendance() {
     return true;
   }).length;
   const checkedOutCount = dateFilteredAttendance.filter(a => matchesAttendanceStatusFilter(a, 'checkedout')).length;
+  const upcomingCount = dateFilteredAttendance.filter(a => matchesAttendanceLifecycleFilter(a, 'upcoming')).length;
+  const onDutyCount = dateFilteredAttendance.filter(a => matchesAttendanceLifecycleFilter(a, 'onduty')).length;
+  const completedLifecycleCount = dateFilteredAttendance.filter(a => matchesAttendanceLifecycleFilter(a, 'completed')).length;
+  const onlineLifecycleCount = dateFilteredAttendance.filter(a => matchesAttendanceLifecycleFilter(a, 'online')).length;
+  const offlineLifecycleCount = dateFilteredAttendance.filter(a => matchesAttendanceLifecycleFilter(a, 'offline')).length;
 
   const SUMMARY_METRICS = [
     { key: 'present', title: 'Present', value: presentCount, color: '#10B981', bg: '#D1FAE5', icon: <CheckCircle size={20}/> },
@@ -1238,58 +1358,79 @@ export default function Attendance() {
                       <Trash2 size={14} /> Delete Selected ({selectedIds.length})
                     </button>
                   )}
+                  <div style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    border: statusFilter !== 'all' ? '1.5px solid #1E5ADB' : '1px solid #E2E8F0',
+                    borderRadius: 10,
+                    padding: '6px 10px',
+                    background: statusFilter !== 'all' ? '#EFF6FF' : '#F8FAFC',
+                    transition: 'all 0.15s ease',
+                  }}>
+                    <CheckCircle size={14} color={statusFilter !== 'all' ? '#1E5ADB' : '#64748B'} />
+                    <select
+                      aria-label="Filter by attendance type"
+                      value={statusFilter}
+                      onChange={e => { setStatusFilter(e.target.value); setPage(1); }}
+                      style={{
+                        border: 'none',
+                        background: 'transparent',
+                        outline: 'none',
+                        fontSize: 12.5,
+                        fontWeight: 700,
+                        color: statusFilter !== 'all' ? '#1E40AF' : '#334155',
+                        cursor: 'pointer',
+                        paddingRight: 4,
+                      }}
+                    >
+                      <option value="all">All Attendance ({dateFilteredAttendance.length})</option>
+                      <option value="present">Present ({presentCount})</option>
+                      <option value="late">Late ({lateCount})</option>
+                      <option value="absent">Absent ({absentCount})</option>
+                      <option value="onsite">On Site ({onSiteCount})</option>
+                      <option value="checkedout">Checked Out ({checkedOutCount})</option>
+                    </select>
+                  </div>
+                  <div style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    border: lifecycleFilter !== 'all' ? '1.5px solid #4F46E5' : '1px solid #E2E8F0',
+                    borderRadius: 10,
+                    padding: '6px 10px',
+                    background: lifecycleFilter !== 'all' ? '#EEF2FF' : '#F8FAFC',
+                    transition: 'all 0.15s ease',
+                  }}>
+                    <Filter size={14} color={lifecycleFilter !== 'all' ? '#4F46E5' : '#64748B'} />
+                    <select
+                      aria-label="Filter attendance status"
+                      value={lifecycleFilter}
+                      onChange={e => { setLifecycleFilter(e.target.value); setPage(1); }}
+                      style={{
+                        border: 'none',
+                        background: 'transparent',
+                        outline: 'none',
+                        fontSize: 12.5,
+                        fontWeight: 700,
+                        color: lifecycleFilter !== 'all' ? '#3730A3' : '#334155',
+                        cursor: 'pointer',
+                        paddingRight: 4,
+                      }}
+                    >
+                      <option value="all">All Status ({dateFilteredAttendance.length})</option>
+                      <option value="upcoming">Upcoming ({upcomingCount})</option>
+                      <option value="onduty">On Duty ({onDutyCount})</option>
+                      <option value="completed">Completed ({completedLifecycleCount})</option>
+                      <option value="online">Online ({onlineLifecycleCount})</option>
+                      <option value="offline">Offline ({offlineLifecycleCount})</option>
+                    </select>
+                  </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, border: '1px solid #E2E8F0', borderRadius: 10, padding: '7px 14px', background: '#F8FAFC' }}>
                     <Search size={14} color="#94A3B8" />
                     <input placeholder="Search attendance..." value={search} onChange={e => { setSearch(e.target.value); setPage(1); }} style={{ border: 'none', background: 'transparent', outline: 'none', fontSize: 13, color: '#0F172A', fontWeight: 500 }} />
                   </div>
                 </div>
-              </div>
-
-              {/* Clickable Status Filter Buttons */}
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                {[
-                  { id: 'all', label: 'All', count: dateFilteredAttendance.length, color: '#1E5ADB' },
-                  { id: 'present', label: 'Present', count: presentCount, color: '#10B981' },
-                  { id: 'late', label: 'Late', count: lateCount, color: '#F59E0B' },
-                  { id: 'absent', label: 'Absent', count: absentCount, color: '#EF4444' },
-                  { id: 'onsite', label: 'On Site', count: onSiteCount, color: '#3B82F6' },
-                  { id: 'checkedout', label: 'Checked Out', count: checkedOutCount, color: '#64748B' },
-                ].map(pill => {
-                  const active = statusFilter === pill.id;
-                  return (
-                    <button
-                      key={pill.id}
-                      type="button"
-                      onClick={() => { setStatusFilter(pill.id); setPage(1); }}
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: 6,
-                        padding: '5px 11px',
-                        borderRadius: 20,
-                        border: active ? `1.5px solid ${pill.color}` : '1px solid #E2E8F0',
-                        background: active ? pill.color : '#FFFFFF',
-                        color: active ? '#FFFFFF' : '#475569',
-                        fontSize: 12,
-                        fontWeight: 700,
-                        cursor: 'pointer',
-                        transition: 'all 0.15s ease',
-                      }}
-                    >
-                      <span>{pill.label}</span>
-                      <span style={{
-                        fontSize: 10.5,
-                        fontWeight: 800,
-                        padding: '1px 6px',
-                        borderRadius: 12,
-                        background: active ? 'rgba(255,255,255,0.22)' : '#F1F5F9',
-                        color: active ? '#FFFFFF' : '#334155',
-                      }}>
-                        {pill.count}
-                      </span>
-                    </button>
-                  );
-                })}
               </div>
             </div>
 
@@ -1453,6 +1594,9 @@ export default function Attendance() {
                           </div>
                         </td>
                         <td style={{ padding: '14px 18px', textAlign: 'center', whiteSpace: 'nowrap' }}>
+                          {row.isUpcomingSchedule ? (
+                            <span style={{ fontSize: 11, fontWeight: 600, color: '#94A3B8' }}>Scheduled</span>
+                          ) : (
                           <button
                             onClick={() => handleDeleteRow(row)}
                             title="Delete Record"
@@ -1473,6 +1617,7 @@ export default function Attendance() {
                           >
                             <Trash2 size={13} />
                           </button>
+                          )}
                         </td>
                       </tr>
                     );

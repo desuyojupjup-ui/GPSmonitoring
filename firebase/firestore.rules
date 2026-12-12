@@ -372,8 +372,71 @@ service cloud.firestore {
       allow create, update, delete: if isDeveloper();
     }
 
-    // ── Subscription Payments Ledger (Developer manages external payments; Company Admin reads own company only) ──
+    // ── Subscription Payments Ledger (Developer manages verified payments; Company Admin reads own company only) ──
     match /subscription_payments/{paymentId} {
+      allow read: if canReadSameCompany();
+      allow create, update, delete: if isDeveloper();
+    }
+
+    // ── Manual Payment Verification Requests (Company Admin submits Pending Verification; ONLY System Provider approves) ──
+    function canCreateSubscriptionRequest() {
+      let hasP = hasProfile();
+      let p = hasP ? getProfile() : {};
+      return hasP && (
+        pIsDev(p) ||
+        (pIsAdmin(p) &&
+          pSameCompanyDoc(p, request.resource.data) &&
+          request.resource.data.verificationStatus == 'Pending Verification')
+      );
+    }
+
+    function canUpdateSubscriptionRequest() {
+      let hasP = hasProfile();
+      let p = hasP ? getProfile() : {};
+      let ownerLinkReceipt = pIsAdmin(p) &&
+        pSameCompanyDoc(p, resource.data) &&
+        pSameCompanyDoc(p, request.resource.data) &&
+        resource.data.verificationStatus == 'Pending Verification' &&
+        request.resource.data.verificationStatus == 'Pending Verification' &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['receiptId']);
+      let ownerReupload = pIsAdmin(p) &&
+        pSameCompanyDoc(p, resource.data) &&
+        pSameCompanyDoc(p, request.resource.data) &&
+        resource.data.verificationStatus == 'Re-upload Requested' &&
+        request.resource.data.verificationStatus == 'Pending Verification' &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'transactionRefNo', 'transactionRefNormalized', 'receiptId',
+          'receiptFileName', 'receiptMimeType', 'receiptDataUrl',
+          'receiptVersion', 'verificationStatus', 'reuploadNote', 'updatedAt'
+        ]);
+      return hasP && (pIsDev(p) || ownerLinkReceipt || ownerReupload);
+    }
+
+    match /subscription_requests/{requestId} {
+      allow read: if canReadSameCompany();
+      allow create: if canCreateSubscriptionRequest();
+      allow update: if canUpdateSubscriptionRequest();
+      allow delete: if isDeveloper();
+    }
+
+    // ── Payment Receipts (Company Admin uploads own receipts; System Provider verifies/manages) ──
+    function canCreatePaymentReceipt() {
+      let hasP = hasProfile();
+      let p = hasP ? getProfile() : {};
+      return hasP && (
+        pIsDev(p) ||
+        (pIsAdmin(p) && pSameCompanyDoc(p, request.resource.data))
+      );
+    }
+
+    match /payment_receipts/{receiptId} {
+      allow read: if canReadSameCompany();
+      allow create: if canCreatePaymentReceipt();
+      allow update, delete: if isDeveloper();
+    }
+
+    // ── Subscription History Audit Trail (System Provider writes; Company Admin reads own company) ──
+    match /subscription_history/{historyId} {
       allow read: if canReadSameCompany();
       allow create, update, delete: if isDeveloper();
     }

@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useLocation } from 'react-router-dom';
 import { 
   Mail, Lock, Eye, EyeOff, ArrowRight, Activity, ShieldCheck, 
   PieChart, Users, LogOut, LayoutDashboard, AlertCircle, CheckCircle2, ShieldAlert,
@@ -30,6 +30,7 @@ import { DEFAULT_PROVIDER_SUPPORT, DEFAULT_SUBSCRIPTION_PLANS } from '../utils/s
 
 export default function Login({ onLogin, currentUser, onLogout, portalMode = 'company' }) {
   const navigate = useNavigate();
+  const location = useLocation();
   const isDevPortal = portalMode === 'developer';
   
   // Login input state (clean, no dummy values)
@@ -37,8 +38,14 @@ export default function Login({ onLogin, currentUser, onLogout, portalMode = 'co
   const [password, setPassword] = useState('');
   const [rememberMe, setRememberMe] = useState(() => Boolean(localStorage.getItem('subai_remembered_email')));
   const [showPwd, setShowPwd] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useState(() => location.state?.suspendedNotice || '');
   const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    if (location.state?.suspendedNotice) {
+      setError(location.state.suspendedNotice);
+    }
+  }, [location.state?.suspendedNotice]);
 
   // Subscription Inquiry & Contact System Provider Modal (for prospective companies on /login)
   const [supportModal, setSupportModal] = useState(false);

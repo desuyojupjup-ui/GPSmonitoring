@@ -347,19 +347,19 @@ export default function TopNav({ user, onLogout, onMenuToggle }) {
   }, []);
 
   const displayName = profile.displayName || profile.name || (profile.email ? profile.email.split('@')[0] : 'Admin User');
-  const displayRole = userIsDeveloper ? 'System Developer' : (profile.jobTitle || profile.role || 'Company Admin');
+  const displayRole = userIsDeveloper ? 'System Admin' : (profile.jobTitle || profile.role || 'Company Admin');
   const displayEmail = profile.email || 'admin@subai.com';
   const avatarColor = profile.avatarColor || '#1E5ADB';
   const avatarPhoto = profile.avatarPhoto || null;
   const displayInitial = (displayName.charAt(0) || 'A').toUpperCase();
 
-  let title = userIsDeveloper ? 'Developer Portal' : 'Dashboard';
+  let title = userIsDeveloper ? 'System Admin' : 'Dashboard';
   let description = userIsDeveloper ? 'Manage subscribed companies, plans, activations & Company Admin approvals' : 'Overview of your workforce';
   switch (location.pathname) {
-    case '/developer': title = 'Developer Portal'; description = 'Manage client companies, subscriptions, plans, activations & Company Admin approvals'; break;
+    case '/developer': title = 'System Admin'; description = 'Manage client companies, subscriptions, plans, activations & Company Admin approvals'; break;
     case '/developer/monitoring': title = 'System Monitoring & Support'; description = 'Real-time platform health, tenant seat utilization & customer support notices'; break;
     case '/developer/logs': title = 'Platform Logs'; description = 'System-wide administrative & platform audit trail'; break;
-    case '/developer/settings': title = 'Developer Settings'; description = 'System provider profile, security & preferences'; break;
+    case '/developer/settings': title = 'System Admin Settings'; description = 'System provider profile, security & preferences'; break;
     case '/': title = 'Dashboard'; description = 'Overview of your workforce and key metrics'; break;
     case '/tracking': title = 'Live Tracking'; description = 'Monitor real-time employee locations'; break;
     case '/employees': title = 'Employees'; description = 'Manage your workforce directory'; break;
@@ -598,24 +598,6 @@ export default function TopNav({ user, onLogout, onMenuToggle }) {
       </div>
 
       <div className="topnav-right">
-        {/* Platform Developer Badge (Company name & logo now live in the Sidebar header) */}
-        {userIsDeveloper && (
-          <div
-            className="topnav-dev-badge"
-            style={{
-              display: 'flex', alignItems: 'center', gap: 6,
-              background: '#0F172A', border: '1px solid #38BDF8', borderRadius: 10,
-              padding: '5px 12px', fontSize: 12, fontWeight: 700, color: '#E0F2FE',
-              whiteSpace: 'nowrap', flexShrink: 0
-            }}
-            title="System Provider Developer Portal"
-          >
-            <Terminal size={14} color="#38BDF8" />
-            <span className="topnav-dev-badge-full">System Provider &bull; Developer Portal</span>
-            <span className="topnav-dev-badge-short">Dev Portal</span>
-          </div>
-        )}
-
         {/* Universal Search Bar (Company Portal only) */}
         {!userIsDeveloper && (
         <div className="topnav-search-premium" ref={searchRef}>
@@ -1067,7 +1049,7 @@ export default function TopNav({ user, onLogout, onMenuToggle }) {
                   <div className="user-menu-item" onClick={() => { setShowUserMenu(false); navigate('/developer'); }}><Building2 size={14} /> <span>Companies &amp; Plans</span></div>
                   <div className="user-menu-item" onClick={() => { setShowUserMenu(false); navigate('/developer/monitoring'); }}><Activity size={14} /> <span>System Monitoring</span></div>
                   <div className="user-menu-item" onClick={() => { setShowUserMenu(false); navigate('/developer/logs'); }}><ScrollText size={14} /> <span>Platform Logs</span></div>
-                  <div className="user-menu-item" onClick={() => { setShowUserMenu(false); navigate('/developer/settings'); }}><Settings size={14} /> <span>Developer Settings</span></div>
+                  <div className="user-menu-item" onClick={() => { setShowUserMenu(false); navigate('/developer/settings'); }}><Settings size={14} /> <span>System Admin Settings</span></div>
                 </>
               ) : (
                 <>

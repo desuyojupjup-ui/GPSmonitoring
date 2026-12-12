@@ -613,6 +613,37 @@ export const authenticateAdminUser = async (email, password) => {
   const activeAuthUid = nativeAuthUser?.uid || auth?.currentUser?.uid || account.id;
   await syncUserProfileForSecurityRules(activeAuthUid, account, { force: true });
 
+  // Authoritative post-auth check of Company Activation / Suspension status (guaranteed authenticated read)
+  if (!isDevAccount && isRealFirebaseConfigured && db && account.companyId) {
+    try {
+      const compSnap = await realGetDoc(realDoc(db, 'companies', account.companyId));
+      if (compSnap.exists()) {
+        const compData = compSnap.data() || {};
+        const compStatus = String(compData.status || 'Active').trim().toLowerCase();
+        const subStatus = String(compData.subscriptionStatus || 'Active').trim().toLowerCase();
+        if (compData.name) {
+          account = { ...account, companyName: compData.name };
+        }
+        if (compStatus === 'pending') {
+          await realSignOut(auth).catch(() => {});
+          const err = new Error(`Your company "${account.companyName}" is pending activation. Please wait for the SUBAI System Provider to activate your account.`);
+          err.code = 'auth/company-pending';
+          throw err;
+        }
+        if (compStatus === 'suspended' || compStatus === 'inactive' || subStatus === 'suspended' || subStatus === 'expired') {
+          await realSignOut(auth).catch(() => {});
+          const err = new Error(`Your company "${account.companyName}" is currently suspended or inactive. Please contact SUBAI System Support.`);
+          err.code = 'auth/company-suspended';
+          throw err;
+        }
+      }
+    } catch (compErr) {
+      if (compErr?.code === 'auth/company-pending' || compErr?.code === 'auth/company-suspended') {
+        throw compErr;
+      }
+    }
+  }
+
   // Align Firestore tenant query scope synchronously before React navigates to portal routes
   setActiveTenantScope({
     companyId: isDevAccount ? null : (account.companyId || 'company_default'),

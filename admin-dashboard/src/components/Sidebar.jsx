@@ -14,7 +14,7 @@ const developerNavItems = [
   { to: '/developer',            icon: Building2,  label: 'Companies & Plans' },
   { to: '/developer/monitoring', icon: Activity,   label: 'System Monitoring' },
   { to: '/developer/logs',       icon: ScrollText, label: 'Platform Logs' },
-  { to: '/developer/settings',   icon: Settings,   label: 'Developer Settings' },
+  { to: '/developer/settings',   icon: Settings,   label: 'System Admin Settings' },
 ];
 
 const navItems = [
@@ -170,11 +170,11 @@ export default function Sidebar({ collapsed, setCollapsed, mobileOpen, setMobile
             letterSpacing: '0.2px'
           }}>
             <span style={{ width: 6, height: 6, borderRadius: '50%', background: roleConfig.color }} />
-            {devUser ? 'Developer Portal' : (roleConfig.role === 'Company Admin' ? 'Company Admin Portal' : `${user?.jobTitle || 'Company User'} Portal`)}
+            {devUser ? 'System Admin Portal' : (roleConfig.role === 'Company Admin' ? 'Company Admin Portal' : `${user?.jobTitle || 'Company User'} Portal`)}
           </div>
         </div>
       ) : (
-        <div style={{ display: 'flex', justifyContent: 'center', padding: '4px 0 8px' }} title={devUser ? 'Developer Portal' : 'Company Admin Portal'}>
+        <div style={{ display: 'flex', justifyContent: 'center', padding: '4px 0 8px' }} title={devUser ? 'System Admin Portal' : 'Company Admin Portal'}>
           <span style={{ width: 7, height: 7, borderRadius: '50%', background: roleConfig.color }} />
         </div>
       )}

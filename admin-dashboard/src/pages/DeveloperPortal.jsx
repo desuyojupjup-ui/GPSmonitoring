@@ -22,6 +22,7 @@ import DeveloperSubscriptionPanels from '../components/DeveloperSubscriptionPane
 import {
   DEFAULT_PROVIDER_SUPPORT,
   DEFAULT_SUBSCRIPTION_PLANS,
+  DEFAULT_PAYMENT_METHODS,
   computeSubscriptionSummary,
   toIsoDateString,
   addDaysToIsoDate,
@@ -107,8 +108,11 @@ export default function DeveloperPortal() {
     adminPassword: '',
   });
 
-  // Subscription Plans, Payments, Inquiries & Support Contact live state
+  // Subscription Plans, Payments, Inquiries, Payment Requests, Payment Methods & History live state
   const [subscriptionPlans, setSubscriptionPlans] = useState(DEFAULT_SUBSCRIPTION_PLANS);
+  const [paymentMethods, setPaymentMethods] = useState(DEFAULT_PAYMENT_METHODS);
+  const [paymentRequests, setPaymentRequests] = useState([]);
+  const [subscriptionHistory, setSubscriptionHistory] = useState([]);
   const [payments, setPayments] = useState([]);
   const [inquiries, setInquiries] = useState([]);
   const [providerSupport, setProviderSupport] = useState(DEFAULT_PROVIDER_SUPPORT);
@@ -263,6 +267,35 @@ export default function DeveloperPortal() {
       },
       () => {}
     );
+    const unsubPaymentMethods = onSnapshot(
+      doc(db, 'platform_config', 'payment_methods'),
+      (snap) => {
+        if (snap.exists && snap.exists() && Array.isArray(snap.data()?.methods)) {
+          setPaymentMethods(snap.data().methods);
+        }
+      },
+      () => {}
+    );
+    const unsubPaymentRequests = onSnapshot(
+      query(collection(db, 'subscription_requests')),
+      (snap) => {
+        const list = snap.docs
+          .map((d) => ({ id: d.id, ...d.data() }))
+          .sort((a, b) => (b.submittedAtMs || 0) - (a.submittedAtMs || 0));
+        setPaymentRequests(list);
+      },
+      () => {}
+    );
+    const unsubHistory = onSnapshot(
+      query(collection(db, 'subscription_history')),
+      (snap) => {
+        const list = snap.docs
+          .map((d) => ({ id: d.id, ...d.data() }))
+          .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+        setSubscriptionHistory(list);
+      },
+      () => {}
+    );
     return () => {
       unsubUsers();
       unsubEmployees();
@@ -271,6 +304,9 @@ export default function DeveloperPortal() {
       unsubSupport();
       unsubPayments();
       unsubInquiries();
+      unsubPaymentMethods();
+      unsubPaymentRequests();
+      unsubHistory();
     };
   }, []);
 
@@ -868,7 +904,7 @@ export default function DeveloperPortal() {
             background: 'rgba(56, 189, 248, 0.18)', border: '1px solid rgba(56, 189, 248, 0.45)',
             color: '#7DD3FC', padding: '4px 10px', borderRadius: 20, fontSize: 11, fontWeight: 800, marginBottom: 10
           }}>
-            <Globe size={12} /> DEVELOPER / SYSTEM PROVIDER PORTAL
+            <Globe size={12} /> SYSTEM ADMIN PORTAL
           </div>
           <h2 style={{ margin: '0 0 6px', fontSize: 22, fontWeight: 800, letterSpacing: '-0.02em' }}>
             Subscribed Companies, Plans &amp; Company Admin Management
@@ -887,17 +923,6 @@ export default function DeveloperPortal() {
             }}
           >
             <Plus size={16} /> Register Company
-          </button>
-          <button
-            onClick={() => openProvisionAdmin()}
-            style={{
-              display: 'inline-flex', alignItems: 'center', gap: 7,
-              background: 'rgba(255,255,255,0.14)', color: '#FFFFFF',
-              border: '1px solid rgba(255,255,255,0.28)',
-              borderRadius: 10, padding: '10px 16px', fontWeight: 700, fontSize: 13, cursor: 'pointer'
-            }}
-          >
-            <UserPlus size={16} /> Add Company Admin
           </button>
           <button
             onClick={openApkReleaseModal}
@@ -1010,12 +1035,6 @@ export default function DeveloperPortal() {
                 style={{ paddingLeft: 32, paddingRight: 10, height: 34, borderRadius: 8, border: '1px solid #E2E8F0', fontSize: 12, outline: 'none' }}
               />
             </div>
-            <button
-              onClick={openAddCompany}
-              style={{ display: 'inline-flex', alignItems: 'center', gap: 6, background: '#0F172A', color: '#FFFFFF', border: 'none', borderRadius: 8, padding: '0 14px', height: 34, fontWeight: 700, fontSize: 12, cursor: 'pointer' }}
-            >
-              <Plus size={14} /> Add Company
-            </button>
           </div>
         </div>
 
@@ -1161,17 +1180,6 @@ export default function DeveloperPortal() {
                           </button>
 
                           <button
-                            onClick={() => openProvisionAdmin(comp.id)}
-                            title="Add Company Admin for this company"
-                            style={{
-                              padding: '5px 9px', borderRadius: 6, border: '1px solid #BFDBFE',
-                              background: '#EFF6FF', color: '#1E40AF', fontSize: 11, fontWeight: 700, cursor: 'pointer'
-                            }}
-                          >
-                            + Admin
-                          </button>
-
-                          <button
                             onClick={() => openEditCompany(comp)}
                             title="Edit Company & Subscription"
                             style={{ padding: '5px 8px', borderRadius: 6, border: '1px solid #E2E8F0', background: '#FFFFFF', color: '#334155', cursor: 'pointer', display: 'inline-flex', alignItems: 'center' }}
@@ -1199,10 +1207,13 @@ export default function DeveloperPortal() {
         </div>
       </div>
 
-      {/* SECTION 1B: Subscription Plans, Payments Ledger, Customer Inquiries & Provider Support Contact */}
+      {/* SECTION 1B: Subscription Payment Management, Payment Methods, Plans, Payments Ledger, Inquiries & Support */}
       <DeveloperSubscriptionPanels
         companies={companies}
         plans={subscriptionPlans}
+        paymentMethods={paymentMethods}
+        paymentRequests={paymentRequests}
+        subscriptionHistory={subscriptionHistory}
         payments={payments}
         inquiries={inquiries}
         providerSupport={providerSupport}
@@ -1229,12 +1240,6 @@ export default function DeveloperPortal() {
                 style={{ paddingLeft: 32, paddingRight: 10, height: 34, borderRadius: 8, border: '1px solid #E2E8F0', fontSize: 12, outline: 'none' }}
               />
             </div>
-            <button
-              onClick={() => openProvisionAdmin()}
-              style={{ display: 'inline-flex', alignItems: 'center', gap: 6, background: '#1E5ADB', color: '#FFFFFF', border: 'none', borderRadius: 8, padding: '0 14px', height: 34, fontWeight: 700, fontSize: 12, cursor: 'pointer' }}
-            >
-              <Plus size={14} /> Add Company Admin
-            </button>
           </div>
         </div>
 

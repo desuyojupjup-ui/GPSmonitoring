@@ -29,7 +29,7 @@ import FloatingChatButton from './components/FloatingChatButton';
 
 import { isPathAllowedForUser, isDeveloper } from './utils/roles';
 import { CompanyProvider } from './utils/companyContext';
-import { db, auth, collection, onSnapshot, query, where, signOut as fbSignOut, ensureAdminAuthSession, syncUserProfileForSecurityRules, syncFirestoreServerClock } from './firebase';
+import { db, auth, collection, doc, onSnapshot, query, where, signOut as fbSignOut, ensureAdminAuthSession, syncUserProfileForSecurityRules, syncFirestoreServerClock } from './firebase';
 
 const RoleRoute = ({ path, element, user }) => {
   if (!isPathAllowedForUser(user, path)) {
@@ -110,6 +110,35 @@ function AppContent() {
 
     return () => unsub();
   }, [user?.email]);
+
+  // Real-time Company Suspension enforcement: immediately sign out active Company Portal sessions if System Admin suspends their company
+  useEffect(() => {
+    if (!user || isDeveloper(user) || !user.companyId) return;
+    let unsubComp = () => {};
+    try {
+      unsubComp = onSnapshot(
+        doc(db, 'companies', user.companyId),
+        async (snap) => {
+          if (!snap.exists || !snap.exists()) return;
+          const comp = snap.data() || {};
+          const compSt = String(comp.status || 'Active').trim().toLowerCase();
+          const subSt = String(comp.subscriptionStatus || 'Active').trim().toLowerCase();
+          if (compSt === 'suspended' || compSt === 'inactive' || subSt === 'suspended' || subSt === 'expired') {
+            try { await fbSignOut(auth); } catch (_) {}
+            setUser(null);
+            navigate('/login', {
+              replace: true,
+              state: {
+                suspendedNotice: `Your company "${comp.name || user.companyName || 'account'}" has been suspended by the System Admin. Please contact System Support to reactivate your subscription.`,
+              },
+            });
+          }
+        },
+        () => {}
+      );
+    } catch (_) {}
+    return () => unsubComp();
+  }, [user?.companyId, user?.role]);
 
   // Listen for real-time administrator profile updates
   useEffect(() => {

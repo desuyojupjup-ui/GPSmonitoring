@@ -1,18 +1,26 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import {
   CreditCard, Calendar, Clock, ShieldCheck, AlertTriangle, Mail, Phone,
-  Send, CheckCircle2, Copy, RefreshCw, MessageSquare, HelpCircle, Users, X, Sparkles
+  Send, CheckCircle2, Copy, RefreshCw, MessageSquare, HelpCircle, Users, X, Sparkles,
+  Upload, Eye, FileText, QrCode, Receipt, ChevronDown
 } from 'lucide-react';
 import {
-  db, collection, doc, onSnapshot, addDoc, query, where, serverTimestamp, recordSystemActivityLog
+  db, collection, doc, onSnapshot, addDoc, updateDoc, getDocs, query, where, serverTimestamp, recordSystemActivityLog
 } from '../firebase';
 import { useCompany } from '../utils/companyContext';
 import { showToast } from '../utils/toast';
+import PaymentMethodLogo from '../components/PaymentMethodLogo';
 import {
   DEFAULT_PROVIDER_SUPPORT,
   DEFAULT_SUBSCRIPTION_PLANS,
+  DEFAULT_PAYMENT_METHODS,
+  PAYMENT_VERIFICATION_STATUS,
   computeSubscriptionSummary,
   formatLongDate,
+  formatCurrencyPHP,
+  generatePaymentReferenceNumber,
+  normalizeTransactionRef,
+  validateAndPrepareImageOrReceipt,
 } from '../utils/subscriptionUtils';
 
 const STATUS_BADGE = {
@@ -30,18 +38,61 @@ const INQUIRY_STATUS_BADGE = {
   'Resolved':    { bg: '#DCFCE7', color: '#166534', border: '#86EFAC' },
 };
 
+const VERIFICATION_STATUS_BADGE = {
+  'Pending Verification': { bg: '#FEF3C7', color: '#92400E', border: '#FCD34D', dot: '#F59E0B' },
+  'Paid':                 { bg: '#DCFCE7', color: '#166534', border: '#86EFAC', dot: '#16A34A' },
+  'Rejected':             { bg: '#FEE2E2', color: '#991B1B', border: '#FCA5A5', dot: '#DC2626' },
+  'Re-upload Requested':  { bg: '#F3E8FF', color: '#6D28D9', border: '#DDD6FE', dot: '#7C3AED' },
+};
+
 export default function SubscriptionSupport() {
   const { activeCompany, activeCompanyId, activeCompanyName, user, matchesCompany } = useCompany();
   const [providerSupport, setProviderSupport] = useState(DEFAULT_PROVIDER_SUPPORT);
   const [plans, setPlans] = useState(DEFAULT_SUBSCRIPTION_PLANS);
+  const [paymentMethods, setPaymentMethods] = useState(DEFAULT_PAYMENT_METHODS);
   const [employeeCount, setEmployeeCount] = useState(0);
   const [companyInquiries, setCompanyInquiries] = useState([]);
+  const [paymentSubmissions, setPaymentSubmissions] = useState([]);
 
-  // Renewal Request Modal
+  // Subscription Billing & Manual Payment Modal
   const [renewalModal, setRenewalModal] = useState(false);
+  const [renewalRequestType, setRenewalRequestType] = useState('Renewal'); // 'Renewal' | 'Plan Switch'
   const [renewalPlan, setRenewalPlan] = useState('Monthly Plan');
+  const [selectedMethodId, setSelectedMethodId] = useState('');
+  const [methodDropdownOpen, setMethodDropdownOpen] = useState(false);
+  const [paymentRefNo, setPaymentRefNo] = useState('');
+  const [transactionRefNo, setTransactionRefNo] = useState('');
+  const [receiptFile, setReceiptFile] = useState(null); // { dataUrl, fileName, mimeType, fileSizeBytes }
+  const [receiptError, setReceiptError] = useState('');
   const [renewalNote, setRenewalNote] = useState('');
   const [submittingRenewal, setSubmittingRenewal] = useState(false);
+
+  // Re-upload Receipt Modal (when System Provider requests a new receipt)
+  const [reuploadTarget, setReuploadTarget] = useState(null);
+  const [reuploadTxRef, setReuploadTxRef] = useState('');
+  const [reuploadFile, setReuploadFile] = useState(null);
+  const [reuploadError, setReuploadError] = useState('');
+  const [submittingReupload, setSubmittingReupload] = useState(false);
+
+  // Receipt Preview Modal
+  const [previewReceipt, setPreviewReceipt] = useState(null);
+
+  const enabledPaymentMethods = useMemo(
+    () => (Array.isArray(paymentMethods) ? paymentMethods.filter((m) => m && m.enabled !== false) : []),
+    [paymentMethods]
+  );
+
+  const selectedPlanObj = useMemo(() => {
+    return (
+      plans.find((p) => String(p.name || p.id || '').toLowerCase() === String(renewalPlan || '').toLowerCase()) ||
+      plans[0] ||
+      DEFAULT_SUBSCRIPTION_PLANS[0]
+    );
+  }, [plans, renewalPlan]);
+
+  const selectedMethodObj = useMemo(() => {
+    return enabledPaymentMethods.find((m) => m.id === selectedMethodId) || enabledPaymentMethods[0] || null;
+  }, [enabledPaymentMethods, selectedMethodId]);
 
   // Contact System Provider Form
   const [contactType, setContactType] = useState('Subscription Inquiry');
@@ -73,6 +124,16 @@ export default function SubscriptionSupport() {
       () => {}
     );
 
+    const unsubPaymentMethods = onSnapshot(
+      doc(db, 'platform_config', 'payment_methods'),
+      (snap) => {
+        if (snap.exists && snap.exists() && Array.isArray(snap.data()?.methods)) {
+          setPaymentMethods(snap.data().methods);
+        }
+      },
+      () => {}
+    );
+
     const unsubEmp = onSnapshot(
       query(collection(db, 'employees')),
       (snap) => {
@@ -83,6 +144,7 @@ export default function SubscriptionSupport() {
     );
 
     let unsubInq = () => {};
+    let unsubReq = () => {};
     if (activeCompanyId && activeCompanyId !== 'ALL') {
       try {
         unsubInq = onSnapshot(
@@ -96,13 +158,27 @@ export default function SubscriptionSupport() {
           () => {}
         );
       } catch (_) {}
+      try {
+        unsubReq = onSnapshot(
+          query(collection(db, 'subscription_requests'), where('companyId', '==', activeCompanyId)),
+          (snap) => {
+            const list = snap.docs
+              .map((d) => ({ id: d.id, ...d.data() }))
+              .sort((a, b) => (b.submittedAtMs || 0) - (a.submittedAtMs || 0));
+            setPaymentSubmissions(list);
+          },
+          () => {}
+        );
+      } catch (_) {}
     }
 
     return () => {
       unsubSupport();
       unsubPlans();
+      unsubPaymentMethods();
       unsubEmp();
       unsubInq();
+      unsubReq();
     };
   }, [activeCompanyId, matchesCompany]);
 
@@ -119,29 +195,161 @@ export default function SubscriptionSupport() {
     }
   };
 
+  const openBillingModal = (planName, requestType = 'Renewal') => {
+    const targetPlan = planName || sub.planName || plans[0]?.name || 'Monthly Plan';
+    setRenewalPlan(targetPlan);
+    setRenewalRequestType(requestType);
+    setSelectedMethodId(enabledPaymentMethods[0]?.id || '');
+    setMethodDropdownOpen(false);
+    setPaymentRefNo(generatePaymentReferenceNumber(activeCompanyId));
+    setTransactionRefNo('');
+    setReceiptFile(null);
+    setReceiptError('');
+    setRenewalNote('');
+    setRenewalModal(true);
+  };
+
+  const handleReceiptSelect = async (e, isReupload = false) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (isReupload) setReuploadError('');
+    else setReceiptError('');
+    try {
+      const prepared = await validateAndPrepareImageOrReceipt(file, { allowPdf: true, maxWidth: 1200, quality: 0.78 });
+      if (isReupload) setReuploadFile(prepared);
+      else setReceiptFile(prepared);
+    } catch (err) {
+      if (isReupload) {
+        setReuploadFile(null);
+        setReuploadError(err.message || 'Invalid receipt file.');
+      } else {
+        setReceiptFile(null);
+        setReceiptError(err.message || 'Invalid receipt file.');
+      }
+    }
+  };
+
+  const checkDuplicateTransactionRef = async (normalizedRef, ignoreRequestId = null) => {
+    if (!normalizedRef) return false;
+    // Check in company's own loaded submissions first
+    const localDup = paymentSubmissions.some(
+      (s) =>
+        s.id !== ignoreRequestId &&
+        normalizeTransactionRef(s.transactionRefNo || s.transactionRefNormalized) === normalizedRef &&
+        String(s.verificationStatus || '').toLowerCase() !== 'rejected'
+    );
+    if (localDup) return true;
+
+    // Cross-check Firestore subscription_requests for duplicate transactionRefNormalized
+    try {
+      const qReq = query(
+        collection(db, 'subscription_requests'),
+        where('transactionRefNormalized', '==', normalizedRef)
+      );
+      const snap = await getDocs(qReq);
+      const hasDup = snap.docs.some((d) => {
+        if (ignoreRequestId && d.id === ignoreRequestId) return false;
+        const st = String(d.data()?.verificationStatus || '').toLowerCase();
+        return st !== 'rejected';
+      });
+      if (hasDup) return true;
+    } catch (_) {
+      // If scoped rules restrict cross-company reads, local company check still protects against duplicates
+    }
+    return false;
+  };
+
   const handleSubmitRenewal = async (e) => {
     e.preventDefault();
+    if (!selectedPlanObj) {
+      return showToast('Plan Required', 'Please select a subscription plan.', 'warning');
+    }
+    if (!selectedMethodObj) {
+      return showToast('Payment Method Required', 'No enabled payment method is selected. Please contact the System Provider.', 'warning');
+    }
+    const cleanTxRef = transactionRefNo.trim();
+    if (cleanTxRef.length < 4) {
+      return showToast('Transaction Reference Required', 'Please enter your payment transaction reference number (at least 4 characters).', 'warning');
+    }
+    if (!receiptFile || !receiptFile.dataUrl) {
+      return showToast('Receipt Required', 'Please upload your payment receipt (JPG, PNG, WebP, or PDF) before submitting.', 'warning');
+    }
+
+    const normalizedTxRef = normalizeTransactionRef(cleanTxRef);
     setSubmittingRenewal(true);
     try {
-      const payload = {
-        type: 'Renewal Request',
-        source: 'Company Admin Portal',
+      const isDuplicate = await checkDuplicateTransactionRef(normalizedTxRef);
+      if (isDuplicate) {
+        setSubmittingRenewal(false);
+        return showToast(
+          'Duplicate Transaction Reference',
+          `Transaction reference "${cleanTxRef}" has already been submitted. Please verify your receipt and enter a unique reference number.`,
+          'error'
+        );
+      }
+
+      const nowMs = Date.now();
+      const billingAmount = Number(selectedPlanObj.price) || 0;
+      const refCode = paymentRefNo || generatePaymentReferenceNumber(activeCompanyId);
+
+      // 1. Create Subscription Request (STRICTLY Pending Verification — NEVER auto-activates)
+      const reqPayload = {
+        requestType: renewalRequestType,
         companyId: activeCompanyId || 'company_default',
         companyName: activeCompanyName || 'Company',
-        contactName: user?.name || activeCompany?.ownerName || 'Company Admin',
-        contactEmail: user?.email || activeCompany?.ownerEmail || '',
-        contactPhone: contactPhone.trim() || activeCompany?.phone || '',
+        ownerName: user?.name || activeCompany?.ownerName || 'Company Admin',
+        ownerEmail: user?.email || activeCompany?.ownerEmail || '',
         currentPlan: sub.planName,
-        requestedPlan: renewalPlan,
-        currentExpiration: sub.endDateIso || '',
-        message: renewalNote.trim() || `Requesting renewal for ${activeCompanyName} (${renewalPlan}).`,
-        status: 'New',
-        createdAtMs: Date.now(),
-        createdAt: serverTimestamp(),
+        planId: selectedPlanObj.id || selectedPlanObj.name,
+        planName: selectedPlanObj.name || selectedPlanObj.id,
+        billingCycle: selectedPlanObj.billingCycle || 'Monthly',
+        durationDays: Number(selectedPlanObj.durationDays) || 30,
+        maxEmployees: Number(selectedPlanObj.maxEmployees) || 50,
+        billingAmount,
+        currency: selectedPlanObj.currency || 'PHP',
+        paymentMethodId: selectedMethodObj.id,
+        paymentMethodName: selectedMethodObj.name,
+        paymentMethodType: selectedMethodObj.type || selectedMethodObj.name,
+        paymentReferenceNo: refCode,
+        transactionRefNo: cleanTxRef,
+        transactionRefNormalized: normalizedTxRef,
+        receiptFileName: receiptFile.fileName,
+        receiptMimeType: receiptFile.mimeType,
+        receiptDataUrl: receiptFile.dataUrl,
+        receiptVersion: 1,
+        notes: renewalNote.trim(),
+        verificationStatus: PAYMENT_VERIFICATION_STATUS.PENDING,
+        submittedAtMs: nowMs,
+        submittedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
       };
-      await addDoc(collection(db, 'customer_inquiries'), payload);
+      const reqDocRef = await addDoc(collection(db, 'subscription_requests'), reqPayload);
+
+      // 2. Save dedicated Payment Receipt record linked by requestId
+      const receiptDocRef = await addDoc(collection(db, 'payment_receipts'), {
+        requestId: reqDocRef.id,
+        companyId: activeCompanyId || 'company_default',
+        companyName: activeCompanyName || 'Company',
+        paymentReferenceNo: refCode,
+        transactionRefNo: cleanTxRef,
+        transactionRefNormalized: normalizedTxRef,
+        fileName: receiptFile.fileName,
+        mimeType: receiptFile.mimeType,
+        fileSizeBytes: receiptFile.fileSizeBytes || 0,
+        dataUrl: receiptFile.dataUrl,
+        version: 1,
+        uploadedBy: user?.email || 'Company Admin',
+        uploadedAtMs: nowMs,
+        uploadedAt: serverTimestamp(),
+      });
+
+      // Link receiptId back onto request
+      await updateDoc(doc(db, 'subscription_requests', reqDocRef.id), {
+        receiptId: receiptDocRef.id,
+      }).catch(() => {});
+
       await recordSystemActivityLog({
-        action: `Submitted subscription renewal request (${renewalPlan}) for ${activeCompanyName}`,
+        action: `Submitted manual subscription payment (${selectedPlanObj.name} • ${formatCurrencyPHP(billingAmount)} via ${selectedMethodObj.name}, TxRef: ${cleanTxRef}) — Pending Verification`,
         module: 'Settings',
         status: 'Success',
         user: user?.email || 'Company Admin',
@@ -149,17 +357,98 @@ export default function SubscriptionSupport() {
       }).catch(() => {});
 
       showToast(
-        'Renewal Request Sent',
-        'Your renewal request has been sent to the System Provider. They will contact you shortly to confirm payment and extend your subscription.',
+        'Payment Submitted for Verification',
+        `Reference ${refCode} received. Your subscription will be activated once the System Provider verifies your receipt.`,
         'success'
       );
-      setRenewalNote('');
       setRenewalModal(false);
     } catch (err) {
-      console.error('Renewal request error:', err);
-      showToast('Request Failed', err.message || 'Could not send renewal request. Please email support directly.', 'error');
+      console.error('Manual payment submission error:', err);
+      showToast('Submission Failed', err.message || 'Could not submit payment. Please try again.', 'error');
     } finally {
       setSubmittingRenewal(false);
+    }
+  };
+
+  const openReuploadModal = (req) => {
+    setReuploadTarget(req);
+    setReuploadTxRef(req.transactionRefNo || '');
+    setReuploadFile(null);
+    setReuploadError('');
+  };
+
+  const handleSubmitReupload = async (e) => {
+    e.preventDefault();
+    if (!reuploadTarget) return;
+    const cleanTxRef = reuploadTxRef.trim();
+    if (cleanTxRef.length < 4) {
+      return showToast('Transaction Reference Required', 'Enter a valid transaction reference number.', 'warning');
+    }
+    if (!reuploadFile || !reuploadFile.dataUrl) {
+      return showToast('Receipt Required', 'Please upload a new payment receipt image or PDF.', 'warning');
+    }
+
+    const normalizedTxRef = normalizeTransactionRef(cleanTxRef);
+    setSubmittingReupload(true);
+    try {
+      const isDuplicate = await checkDuplicateTransactionRef(normalizedTxRef, reuploadTarget.id);
+      if (isDuplicate) {
+        setSubmittingReupload(false);
+        return showToast(
+          'Duplicate Transaction Reference',
+          `Transaction reference "${cleanTxRef}" is already used by another submission.`,
+          'error'
+        );
+      }
+
+      const nextVersion = (Number(reuploadTarget.receiptVersion) || 1) + 1;
+      const nowMs = Date.now();
+
+      const receiptDocRef = await addDoc(collection(db, 'payment_receipts'), {
+        requestId: reuploadTarget.id,
+        companyId: activeCompanyId || 'company_default',
+        companyName: activeCompanyName || 'Company',
+        paymentReferenceNo: reuploadTarget.paymentReferenceNo || '',
+        transactionRefNo: cleanTxRef,
+        transactionRefNormalized: normalizedTxRef,
+        fileName: reuploadFile.fileName,
+        mimeType: reuploadFile.mimeType,
+        fileSizeBytes: reuploadFile.fileSizeBytes || 0,
+        dataUrl: reuploadFile.dataUrl,
+        version: nextVersion,
+        uploadedBy: user?.email || 'Company Admin',
+        uploadedAtMs: nowMs,
+        uploadedAt: serverTimestamp(),
+      });
+
+      await updateDoc(doc(db, 'subscription_requests', reuploadTarget.id), {
+        transactionRefNo: cleanTxRef,
+        transactionRefNormalized: normalizedTxRef,
+        receiptId: receiptDocRef.id,
+        receiptFileName: reuploadFile.fileName,
+        receiptMimeType: reuploadFile.mimeType,
+        receiptDataUrl: reuploadFile.dataUrl,
+        receiptVersion: nextVersion,
+        verificationStatus: PAYMENT_VERIFICATION_STATUS.PENDING,
+        reuploadNote: '',
+        updatedAt: serverTimestamp(),
+      });
+
+      await recordSystemActivityLog({
+        action: `Uploaded new payment receipt (v${nextVersion}) for ${reuploadTarget.paymentReferenceNo || reuploadTarget.planName}`,
+        module: 'Settings',
+        status: 'Success',
+        user: user?.email || 'Company Admin',
+        companyId: activeCompanyId,
+      }).catch(() => {});
+
+      showToast('New Receipt Submitted', 'Your updated receipt has been sent to the System Provider for verification.', 'success');
+      setReuploadTarget(null);
+    } catch (err) {
+      console.error('Receipt re-upload error:', err);
+      showToast('Upload Failed', err.message || 'Could not upload new receipt.', 'error');
+    } finally {
+      setSubmittingReupload(false);
     }
   };
 
@@ -215,7 +504,7 @@ export default function SubscriptionSupport() {
         </div>
         <button
           type="button"
-          onClick={() => setRenewalModal(true)}
+          onClick={() => openBillingModal(sub.planName, 'Renewal')}
           style={{
             display: 'inline-flex',
             alignItems: 'center',
@@ -313,7 +602,7 @@ export default function SubscriptionSupport() {
             {(sub.isExpiringSoon || sub.isExpired) && (
               <button
                 type="button"
-                onClick={() => setRenewalModal(true)}
+                onClick={() => openBillingModal(sub.planName, 'Renewal')}
                 style={{
                   padding: '8px 14px', borderRadius: 8, border: 'none',
                   background: '#DC2626', color: '#FFFFFF', fontWeight: 700, fontSize: 12, cursor: 'pointer',
@@ -559,7 +848,7 @@ export default function SubscriptionSupport() {
                 </div>
                 <button
                   type="button"
-                  onClick={() => { setRenewalPlan(p.name || p.id); setRenewalModal(true); }}
+                  onClick={() => openBillingModal(p.name || p.id, isCurrent ? 'Renewal' : 'Plan Switch')}
                   style={{
                     width: '100%', padding: '8px 12px', borderRadius: 8,
                     border: isCurrent ? '1px solid #1E5ADB' : '1px solid #CBD5E1',
@@ -573,6 +862,141 @@ export default function SubscriptionSupport() {
               </div>
             );
           })}
+        </div>
+      </div>
+
+      {/* Payment Submissions & Verification Status Table */}
+      <div style={{
+        background: '#FFFFFF',
+        borderRadius: 16,
+        border: '1px solid #E2E8F0',
+        padding: 22,
+        boxShadow: '0 2px 8px rgba(15, 23, 42, 0.04)',
+      }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, flexWrap: 'wrap', gap: 8 }}>
+          <div>
+            <h3 style={{ margin: 0, fontSize: 15.5, fontWeight: 800, color: '#0F172A', display: 'flex', alignItems: 'center', gap: 7 }}>
+              <Receipt size={16} color="#1E5ADB" /> Subscription Payment Submissions &amp; Verification Status
+            </h3>
+            <p style={{ margin: '2px 0 0', fontSize: 12, color: '#64748B' }}>
+              All manual subscription payments are reviewed by the SUBAI System Provider before plan activation.
+            </p>
+          </div>
+          <span style={{ fontSize: 11.5, fontWeight: 700, color: '#475569', background: '#F1F5F9', padding: '4px 10px', borderRadius: 999 }}>
+            {paymentSubmissions.length} Submission{paymentSubmissions.length === 1 ? '' : 's'}
+          </span>
+        </div>
+
+        <div style={{ overflowX: 'auto' }}>
+          <table style={{ width: '100%', minWidth: 780, borderCollapse: 'collapse', fontSize: 12.5 }}>
+            <thead>
+              <tr style={{ background: '#F8FAFC', textAlign: 'left', color: '#64748B', fontSize: 11, textTransform: 'uppercase' }}>
+                <th style={{ padding: '10px 12px' }}>Plan &amp; Type</th>
+                <th style={{ padding: '10px 12px' }}>Amount</th>
+                <th style={{ padding: '10px 12px' }}>Payment Method</th>
+                <th style={{ padding: '10px 12px' }}>Payment &amp; Tx Ref #</th>
+                <th style={{ padding: '10px 12px' }}>Submitted</th>
+                <th style={{ padding: '10px 12px' }}>Verification Status</th>
+                <th style={{ padding: '10px 12px' }}>Receipt / Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              {paymentSubmissions.length === 0 ? (
+                <tr>
+                  <td colSpan={7} style={{ padding: 26, textAlign: 'center', color: '#64748B' }}>
+                    No payment submissions yet. Click <strong>Request Renewal</strong> or <strong>Inquire / Switch Plan</strong> above to submit a manual payment with receipt.
+                  </td>
+                </tr>
+              ) : (
+                paymentSubmissions.map((req) => {
+                  const vStyle = VERIFICATION_STATUS_BADGE[req.verificationStatus] || VERIFICATION_STATUS_BADGE['Pending Verification'];
+                  const needsReupload = req.verificationStatus === PAYMENT_VERIFICATION_STATUS.REUPLOAD;
+                  return (
+                    <tr key={req.id} style={{ borderTop: '1px solid #F1F5F9' }}>
+                      <td style={{ padding: '11px 12px' }}>
+                        <div style={{ fontWeight: 800, color: '#0F172A' }}>{req.planName || '—'}</div>
+                        <div style={{ fontSize: 11, color: '#64748B' }}>{req.requestType || 'Renewal'} &bull; {req.durationDays || 30} days</div>
+                      </td>
+                      <td style={{ padding: '11px 12px', fontWeight: 800, color: '#0F172A', whiteSpace: 'nowrap' }}>
+                        {formatCurrencyPHP(req.billingAmount)}
+                      </td>
+                      <td style={{ padding: '11px 12px', color: '#334155', fontWeight: 600 }}>
+                        {req.paymentMethodName || req.paymentMethodType || '—'}
+                      </td>
+                      <td style={{ padding: '11px 12px' }}>
+                        <div style={{ fontFamily: 'monospace', fontSize: 11.5, fontWeight: 700, color: '#1E5ADB' }}>
+                          {req.paymentReferenceNo || '—'}
+                        </div>
+                        <div style={{ fontFamily: 'monospace', fontSize: 11, color: '#475569' }}>
+                          Tx: {req.transactionRefNo || '—'}
+                        </div>
+                      </td>
+                      <td style={{ padding: '11px 12px', color: '#64748B', whiteSpace: 'nowrap' }}>
+                        {formatLongDate(req.submittedAt || (req.submittedAtMs ? new Date(req.submittedAtMs) : null))}
+                      </td>
+                      <td style={{ padding: '11px 12px' }}>
+                        <span style={{
+                          display: 'inline-flex', alignItems: 'center', gap: 5,
+                          padding: '3px 10px', borderRadius: 999, fontSize: 11, fontWeight: 700,
+                          background: vStyle.bg, color: vStyle.color, border: `1px solid ${vStyle.border}`,
+                        }}>
+                          <span style={{ width: 6, height: 6, borderRadius: '50%', background: vStyle.dot }} />
+                          {req.verificationStatus || 'Pending Verification'}
+                        </span>
+                        {req.verificationStatus === PAYMENT_VERIFICATION_STATUS.REJECTED && req.rejectionReason && (
+                          <div style={{ fontSize: 11, color: '#B91C1C', marginTop: 4, maxWidth: 220 }}>
+                            Reason: {req.rejectionReason}
+                          </div>
+                        )}
+                        {needsReupload && req.reuploadNote && (
+                          <div style={{ fontSize: 11, color: '#6D28D9', marginTop: 4, maxWidth: 220 }}>
+                            Note: {req.reuploadNote}
+                          </div>
+                        )}
+                      </td>
+                      <td style={{ padding: '11px 12px', whiteSpace: 'nowrap' }}>
+                        <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                          {req.receiptDataUrl && (
+                            <button
+                              type="button"
+                              onClick={() => setPreviewReceipt({
+                                title: `${req.planName} Receipt`,
+                                fileName: req.receiptFileName || 'receipt',
+                                mimeType: req.receiptMimeType || 'image/jpeg',
+                                dataUrl: req.receiptDataUrl,
+                                paymentReferenceNo: req.paymentReferenceNo,
+                                transactionRefNo: req.transactionRefNo,
+                              })}
+                              style={{
+                                display: 'inline-flex', alignItems: 'center', gap: 4,
+                                padding: '5px 9px', borderRadius: 7, border: '1px solid #CBD5E1',
+                                background: '#FFFFFF', color: '#0F172A', fontSize: 11.5, fontWeight: 700, cursor: 'pointer',
+                              }}
+                            >
+                              <Eye size={12} /> View
+                            </button>
+                          )}
+                          {needsReupload && (
+                            <button
+                              type="button"
+                              onClick={() => openReuploadModal(req)}
+                              style={{
+                                display: 'inline-flex', alignItems: 'center', gap: 4,
+                                padding: '5px 10px', borderRadius: 7, border: 'none',
+                                background: '#7C3AED', color: '#FFFFFF', fontSize: 11.5, fontWeight: 700, cursor: 'pointer',
+                              }}
+                            >
+                              <Upload size={12} /> Upload New Receipt
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
         </div>
       </div>
 
@@ -627,59 +1051,313 @@ export default function SubscriptionSupport() {
         </div>
       )}
 
-      {/* Request Renewal Modal */}
+      {/* Subscription Billing & Manual Payment Submission Modal */}
       {renewalModal && (
         <div style={{
-          position: 'fixed', inset: 0, background: 'rgba(15, 23, 42, 0.55)',
+          position: 'fixed', inset: 0, background: 'rgba(15, 23, 42, 0.6)',
           display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1200, padding: 16,
         }}>
           <div style={{
-            width: '100%', maxWidth: 460, background: '#FFFFFF', borderRadius: 16,
-            padding: 24, boxShadow: '0 20px 50px rgba(0,0,0,0.25)',
+            width: '100%', maxWidth: 620, maxHeight: '92vh', overflowY: 'auto',
+            background: '#FFFFFF', borderRadius: 16, padding: 24, boxShadow: '0 20px 50px rgba(0,0,0,0.28)',
           }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
-              <h3 style={{ margin: 0, fontSize: 17, fontWeight: 800, color: '#0F172A' }}>Request Subscription Renewal</h3>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+              <div>
+                <h3 style={{ margin: 0, fontSize: 18, fontWeight: 800, color: '#0F172A' }}>
+                  {renewalRequestType === 'Plan Switch' ? 'Switch Subscription Plan & Pay' : 'Request Subscription Renewal & Pay'}
+                </h3>
+                <div style={{ fontSize: 12, color: '#64748B', marginTop: 2 }}>
+                  Manual Payment Verification &bull; Activated by System Provider after receipt confirmation
+                </div>
+              </div>
               <button
                 type="button"
                 onClick={() => setRenewalModal(false)}
-                style={{ border: 'none', background: '#F1F5F9', borderRadius: 8, width: 30, height: 30, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+                style={{ border: 'none', background: '#F1F5F9', borderRadius: 8, width: 32, height: 32, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
               >
                 <X size={16} />
               </button>
             </div>
-            <p style={{ margin: '0 0 14px', fontSize: 12.5, color: '#475569', lineHeight: 1.5 }}>
-              Submit your renewal request below. The SUBAI System Provider will reach out with payment instructions and activate/extend your subscription directly.
-            </p>
-            <form onSubmit={handleSubmitRenewal} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-              <div>
-                <label style={{ display: 'block', fontSize: 12, fontWeight: 700, color: '#334155', marginBottom: 5 }}>
-                  Preferred Subscription Plan
-                </label>
-                <select
-                  value={renewalPlan}
-                  onChange={(e) => setRenewalPlan(e.target.value)}
-                  style={{ width: '100%', padding: '9px 11px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 13 }}
-                >
-                  {plans.map((p) => (
-                    <option key={p.id || p.name} value={p.name || p.id}>
-                      {p.name || p.id} {p.priceLabel ? `(${p.priceLabel})` : ''}
-                    </option>
-                  ))}
-                </select>
+
+            <form onSubmit={handleSubmitRenewal} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+              {/* 1 & 2. Selected Plan + Corresponding Price */}
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr auto', gap: 12, alignItems: 'center', padding: '14px 16px', borderRadius: 12, background: '#EFF6FF', border: '1px solid #BFDBFE' }}>
+                <div>
+                  <label style={{ display: 'block', fontSize: 11, fontWeight: 800, color: '#1E40AF', textTransform: 'uppercase', marginBottom: 4 }}>
+                    Selected Subscription Plan
+                  </label>
+                  <select
+                    value={renewalPlan}
+                    onChange={(e) => setRenewalPlan(e.target.value)}
+                    style={{ width: '100%', padding: '8px 10px', borderRadius: 8, border: '1px solid #93C5FD', background: '#FFFFFF', fontSize: 13, fontWeight: 700, color: '#0F172A' }}
+                  >
+                    {plans.map((p) => (
+                      <option key={p.id || p.name} value={p.name || p.id}>
+                        {p.name || p.id} — {p.priceLabel || formatCurrencyPHP(p.price)}
+                      </option>
+                    ))}
+                  </select>
+                  <div style={{ fontSize: 11.5, color: '#334155', marginTop: 5 }}>
+                    {selectedPlanObj?.durationDays || 30} Days &bull; Up to {selectedPlanObj?.maxEmployees || 50} Monitored Employees
+                  </div>
+                </div>
+                <div style={{ textAlign: 'right', paddingLeft: 10 }}>
+                  <div style={{ fontSize: 10.5, fontWeight: 800, color: '#1E40AF', textTransform: 'uppercase' }}>Amount Due</div>
+                  <div style={{ fontSize: 22, fontWeight: 900, color: '#1E5ADB', lineHeight: 1.15 }}>
+                    {formatCurrencyPHP(selectedPlanObj?.price || 0)}
+                  </div>
+                  <div style={{ fontSize: 11, color: '#475569' }}>{selectedPlanObj?.billingCycle || 'Monthly'}</div>
+                </div>
               </div>
+
+              {/* 6. Unique Payment Reference Number */}
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, padding: '10px 14px', borderRadius: 10, background: '#F8FAFC', border: '1px dashed #94A3B8' }}>
+                <div>
+                  <div style={{ fontSize: 10.5, fontWeight: 700, color: '#64748B', textTransform: 'uppercase' }}>
+                    Unique Payment Reference Number
+                  </div>
+                  <div style={{ fontSize: 14.5, fontWeight: 800, color: '#0F172A', fontFamily: 'monospace', marginTop: 2 }}>
+                    {paymentRefNo}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleCopy(paymentRefNo, 'Payment Reference Number')}
+                  style={{ border: '1px solid #CBD5E1', background: '#FFFFFF', borderRadius: 7, padding: '6px 10px', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11.5, fontWeight: 700, color: '#334155' }}
+                >
+                  <Copy size={12} /> Copy Ref
+                </button>
+              </div>
+
+              {/* 3 & 4. Payment Method Selector (Only Enabled Methods) */}
+              <div>
+                <label style={{ display: 'block', fontSize: 12, fontWeight: 700, color: '#334155', marginBottom: 6 }}>
+                  Select Payment Method <span style={{ color: '#DC2626' }}>*</span>
+                </label>
+                {enabledPaymentMethods.length === 0 ? (
+                  <div style={{ padding: 12, borderRadius: 10, background: '#FEF2F2', border: '1px solid #FECACA', color: '#991B1B', fontSize: 12.5 }}>
+                    No payment methods are currently enabled by the System Provider. Please contact {providerSupport.email}.
+                  </div>
+                ) : (
+                  <div style={{ position: 'relative' }}>
+                    <button
+                      type="button"
+                      onClick={() => setMethodDropdownOpen((prev) => !prev)}
+                      style={{
+                        width: '100%',
+                        padding: '9px 12px',
+                        borderRadius: 10,
+                        border: methodDropdownOpen ? '1.5px solid #1E5ADB' : '1px solid #CBD5E1',
+                        background: '#FFFFFF',
+                        color: '#0F172A',
+                        fontSize: 13,
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 10,
+                        boxShadow: methodDropdownOpen ? '0 0 0 3px rgba(30, 90, 219, 0.12)' : 'none',
+                      }}
+                    >
+                      <span style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+                        {selectedMethodObj && (
+                          <PaymentMethodLogo type={selectedMethodObj.type} name={selectedMethodObj.name} size={28} />
+                        )}
+                        <span style={{ fontWeight: 800 }}>
+                          {selectedMethodObj ? selectedMethodObj.name : 'Select a payment method...'}
+                        </span>
+                      </span>
+                      <ChevronDown
+                        size={16}
+                        color="#64748B"
+                        style={{
+                          flexShrink: 0,
+                          transform: methodDropdownOpen ? 'rotate(180deg)' : 'rotate(0deg)',
+                          transition: 'transform 0.15s ease',
+                        }}
+                      />
+                    </button>
+
+                    {methodDropdownOpen && (
+                      <div
+                        style={{
+                          position: 'absolute',
+                          top: 'calc(100% + 6px)',
+                          left: 0,
+                          right: 0,
+                          background: '#FFFFFF',
+                          border: '1px solid #CBD5E1',
+                          borderRadius: 11,
+                          boxShadow: '0 14px 32px rgba(15, 23, 42, 0.16)',
+                          zIndex: 40,
+                          overflow: 'hidden',
+                          padding: 4,
+                        }}
+                      >
+                        {enabledPaymentMethods.map((m) => {
+                          const active = selectedMethodObj?.id === m.id;
+                          return (
+                            <button
+                              key={m.id}
+                              type="button"
+                              onClick={() => {
+                                setSelectedMethodId(m.id);
+                                setMethodDropdownOpen(false);
+                              }}
+                              style={{
+                                width: '100%',
+                                padding: '9px 10px',
+                                borderRadius: 8,
+                                border: 'none',
+                                background: active ? '#EFF6FF' : 'transparent',
+                                color: active ? '#1E40AF' : '#0F172A',
+                                fontSize: 13,
+                                fontWeight: active ? 800 : 700,
+                                cursor: 'pointer',
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                gap: 10,
+                                textAlign: 'left',
+                              }}
+                            >
+                              <span style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+                                <PaymentMethodLogo type={m.type} name={m.name} size={28} />
+                                <span>{m.name}</span>
+                              </span>
+                              {active && <CheckCircle2 size={15} color="#1E5ADB" />}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* 5. Provider Payment Instructions & QR Code */}
+              {selectedMethodObj && (
+                <div style={{ padding: '14px 16px', borderRadius: 12, background: '#F8FAFC', border: '1px solid #E2E8F0', display: 'flex', flexDirection: 'column', gap: 10 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, flexWrap: 'wrap' }}>
+                    <div style={{ flex: 1, minWidth: 200 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+                        <PaymentMethodLogo type={selectedMethodObj.type} name={selectedMethodObj.name} size={24} />
+                        <div style={{ fontSize: 11, fontWeight: 800, color: '#475569', textTransform: 'uppercase' }}>
+                          {selectedMethodObj.name} Payment Details
+                        </div>
+                      </div>
+                      <div style={{ fontSize: 13, fontWeight: 700, color: '#0F172A' }}>
+                        Account Name: <span style={{ fontWeight: 800 }}>{selectedMethodObj.accountHolderName || '—'}</span>
+                      </div>
+                      <div style={{ fontSize: 13, fontWeight: 700, color: '#0F172A', marginTop: 3, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                        <span>Account #: <span style={{ fontFamily: 'monospace', color: '#1E5ADB' }}>{selectedMethodObj.accountNumber || '—'}</span></span>
+                        {selectedMethodObj.accountNumber && (
+                          <button
+                            type="button"
+                            onClick={() => handleCopy(selectedMethodObj.accountNumber, 'Account Number')}
+                            style={{ border: '1px solid #CBD5E1', background: '#FFFFFF', borderRadius: 6, padding: '2px 7px', cursor: 'pointer', fontSize: 11, fontWeight: 600, color: '#334155', display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                          >
+                            <Copy size={11} /> Copy
+                          </button>
+                        )}
+                      </div>
+                      {selectedMethodObj.instructions && (
+                        <p style={{ margin: '8px 0 0', fontSize: 12, color: '#475569', lineHeight: 1.5 }}>
+                          {selectedMethodObj.instructions}
+                        </p>
+                      )}
+                    </div>
+                    {selectedMethodObj.qrCodeDataUrl && (
+                      <div style={{ textAlign: 'center', background: '#FFFFFF', padding: 8, borderRadius: 10, border: '1px solid #CBD5E1' }}>
+                        <img
+                          src={selectedMethodObj.qrCodeDataUrl}
+                          alt={`${selectedMethodObj.name} QR Code`}
+                          style={{ width: 110, height: 110, objectFit: 'contain', display: 'block', borderRadius: 6 }}
+                        />
+                        <div style={{ fontSize: 10, fontWeight: 700, color: '#64748B', marginTop: 4, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 3 }}>
+                          <QrCode size={10} /> Scan to Pay
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* 7. Transaction Reference Number */}
               <div>
                 <label style={{ display: 'block', fontSize: 12, fontWeight: 700, color: '#334155', marginBottom: 5 }}>
-                  Notes / Payment Preference (Optional)
+                  Transaction Reference Number <span style={{ color: '#DC2626' }}>*</span>
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={transactionRefNo}
+                  onChange={(e) => setTransactionRefNo(e.target.value)}
+                  placeholder="Enter GCash / Maya / Bank Transaction Reference Number"
+                  style={{ width: '100%', padding: '9px 11px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 13, fontFamily: 'monospace' }}
+                />
+              </div>
+
+              {/* 8. Payment Receipt Upload */}
+              <div>
+                <label style={{ display: 'block', fontSize: 12, fontWeight: 700, color: '#334155', marginBottom: 5 }}>
+                  Upload Payment Receipt (JPG, PNG, WebP, or PDF) <span style={{ color: '#DC2626' }}>*</span>
+                </label>
+                <div style={{
+                  border: receiptError ? '1.5px dashed #DC2626' : '1.5px dashed #94A3B8',
+                  borderRadius: 10, padding: 14, background: '#F8FAFC', textAlign: 'center',
+                }}>
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp,application/pdf"
+                    onChange={(e) => handleReceiptSelect(e, false)}
+                    style={{ fontSize: 12.5, maxWidth: '100%' }}
+                  />
+                  {receiptError && (
+                    <div style={{ fontSize: 12, color: '#DC2626', fontWeight: 700, marginTop: 6 }}>{receiptError}</div>
+                  )}
+                  {receiptFile && (
+                    <div style={{ marginTop: 10, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 10, flexWrap: 'wrap' }}>
+                      {receiptFile.mimeType === 'application/pdf' ? (
+                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '6px 12px', borderRadius: 8, background: '#EFF6FF', color: '#1D4ED8', fontSize: 12, fontWeight: 700 }}>
+                          <FileText size={14} /> {receiptFile.fileName}
+                        </div>
+                      ) : (
+                        <img
+                          src={receiptFile.dataUrl}
+                          alt="Receipt Preview"
+                          style={{ maxHeight: 130, maxWidth: '100%', borderRadius: 8, border: '1px solid #CBD5E1' }}
+                        />
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Optional Notes */}
+              <div>
+                <label style={{ display: 'block', fontSize: 12, fontWeight: 700, color: '#334155', marginBottom: 5 }}>
+                  Additional Notes (Optional)
                 </label>
                 <textarea
-                  rows={3}
+                  rows={2}
                   value={renewalNote}
                   onChange={(e) => setRenewalNote(e.target.value)}
-                  placeholder="e.g., Ready to pay via GCash or Bank Transfer for next month..."
+                  placeholder="Optional remarks for the System Provider billing team..."
                   style={{ width: '100%', padding: '9px 11px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 13, fontFamily: 'inherit' }}
                 />
               </div>
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 6 }}>
+
+              {/* Manual Verification Notice */}
+              <div style={{ padding: '10px 12px', borderRadius: 9, background: '#FFFBEB', border: '1px solid #FDE68A', fontSize: 12, color: '#92400E', display: 'flex', alignItems: 'flex-start', gap: 8 }}>
+                <ShieldCheck size={16} color="#D97706" style={{ flexShrink: 0, marginTop: 1 }} />
+                <span>
+                  <strong>Manual Payment Verification:</strong> Submitting your receipt does not immediately activate your plan. The SUBAI System Provider will verify your payment and activate your subscription.
+                </span>
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 4 }}>
                 <button
                   type="button"
                   onClick={() => setRenewalModal(false)}
@@ -689,17 +1367,142 @@ export default function SubscriptionSupport() {
                 </button>
                 <button
                   type="submit"
-                  disabled={submittingRenewal}
+                  disabled={submittingRenewal || enabledPaymentMethods.length === 0}
                   style={{
                     padding: '9px 18px', borderRadius: 8, border: 'none',
                     background: '#1E5ADB', color: '#FFFFFF', fontWeight: 700, fontSize: 13,
-                    cursor: submittingRenewal ? 'not-allowed' : 'pointer',
+                    cursor: submittingRenewal || enabledPaymentMethods.length === 0 ? 'not-allowed' : 'pointer',
+                    opacity: submittingRenewal || enabledPaymentMethods.length === 0 ? 0.65 : 1,
                   }}
                 >
-                  {submittingRenewal ? 'Submitting...' : 'Submit Renewal Request'}
+                  {submittingRenewal ? 'Submitting Payment...' : 'Submit Payment for Verification'}
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Re-upload Receipt Modal */}
+      {reuploadTarget && (
+        <div style={{
+          position: 'fixed', inset: 0, background: 'rgba(15, 23, 42, 0.6)',
+          display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1250, padding: 16,
+        }}>
+          <div style={{
+            width: '100%', maxWidth: 480, background: '#FFFFFF', borderRadius: 16,
+            padding: 24, boxShadow: '0 20px 50px rgba(0,0,0,0.28)',
+          }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+              <h3 style={{ margin: 0, fontSize: 17, fontWeight: 800, color: '#0F172A' }}>Upload New Payment Receipt</h3>
+              <button
+                type="button"
+                onClick={() => setReuploadTarget(null)}
+                style={{ border: 'none', background: '#F1F5F9', borderRadius: 8, width: 30, height: 30, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+              >
+                <X size={16} />
+              </button>
+            </div>
+            {reuploadTarget.reuploadNote && (
+              <div style={{ padding: '10px 12px', borderRadius: 9, background: '#F3E8FF', border: '1px solid #DDD6FE', color: '#6D28D9', fontSize: 12.5, marginBottom: 12 }}>
+                <strong>System Provider Note:</strong> {reuploadTarget.reuploadNote}
+              </div>
+            )}
+            <form onSubmit={handleSubmitReupload} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div>
+                <label style={{ display: 'block', fontSize: 12, fontWeight: 700, color: '#334155', marginBottom: 5 }}>
+                  Transaction Reference Number
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={reuploadTxRef}
+                  onChange={(e) => setReuploadTxRef(e.target.value)}
+                  style={{ width: '100%', padding: '9px 11px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 13, fontFamily: 'monospace' }}
+                />
+              </div>
+              <div>
+                <label style={{ display: 'block', fontSize: 12, fontWeight: 700, color: '#334155', marginBottom: 5 }}>
+                  New Receipt File (JPG, PNG, WebP, or PDF)
+                </label>
+                <input
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp,application/pdf"
+                  onChange={(e) => handleReceiptSelect(e, true)}
+                  style={{ fontSize: 12.5 }}
+                />
+                {reuploadError && (
+                  <div style={{ fontSize: 12, color: '#DC2626', fontWeight: 700, marginTop: 6 }}>{reuploadError}</div>
+                )}
+                {reuploadFile && reuploadFile.mimeType !== 'application/pdf' && (
+                  <img
+                    src={reuploadFile.dataUrl}
+                    alt="New Receipt Preview"
+                    style={{ maxHeight: 140, maxWidth: '100%', borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 10 }}
+                  />
+                )}
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 6 }}>
+                <button
+                  type="button"
+                  onClick={() => setReuploadTarget(null)}
+                  style={{ padding: '9px 15px', borderRadius: 8, border: '1px solid #CBD5E1', background: '#FFFFFF', fontWeight: 600, fontSize: 13, cursor: 'pointer' }}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={submittingReupload}
+                  style={{ padding: '9px 18px', borderRadius: 8, border: 'none', background: '#7C3AED', color: '#FFFFFF', fontWeight: 700, fontSize: 13, cursor: submittingReupload ? 'not-allowed' : 'pointer' }}
+                >
+                  {submittingReupload ? 'Uploading...' : 'Submit New Receipt'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Receipt Preview Modal */}
+      {previewReceipt && (
+        <div style={{
+          position: 'fixed', inset: 0, background: 'rgba(15, 23, 42, 0.7)',
+          display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1300, padding: 16,
+        }}>
+          <div style={{
+            width: '100%', maxWidth: 680, maxHeight: '90vh', overflowY: 'auto',
+            background: '#FFFFFF', borderRadius: 16, padding: 22, boxShadow: '0 20px 50px rgba(0,0,0,0.35)',
+          }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+              <div>
+                <h3 style={{ margin: 0, fontSize: 16.5, fontWeight: 800, color: '#0F172A' }}>{previewReceipt.title}</h3>
+                <div style={{ fontSize: 11.5, color: '#64748B', fontFamily: 'monospace', marginTop: 2 }}>
+                  Ref: {previewReceipt.paymentReferenceNo || '—'} &bull; Tx: {previewReceipt.transactionRefNo || '—'}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewReceipt(null)}
+                style={{ border: 'none', background: '#F1F5F9', borderRadius: 8, width: 32, height: 32, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+              >
+                <X size={16} />
+              </button>
+            </div>
+            {previewReceipt.mimeType === 'application/pdf' ? (
+              <iframe
+                title="Payment Receipt PDF"
+                src={previewReceipt.dataUrl}
+                style={{ width: '100%', height: 480, border: '1px solid #E2E8F0', borderRadius: 10 }}
+              />
+            ) : (
+              <div style={{ textAlign: 'center', background: '#F8FAFC', padding: 12, borderRadius: 10, border: '1px solid #E2E8F0' }}>
+                <img
+                  src={previewReceipt.dataUrl}
+                  alt="Payment Receipt"
+                  style={{ maxWidth: '100%', maxHeight: 520, borderRadius: 8, objectFit: 'contain' }}
+                />
+              </div>
+            )}
           </div>
         </div>
       )}
