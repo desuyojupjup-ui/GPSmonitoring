@@ -163,7 +163,7 @@ export default function Login({ onLogin, currentUser, onLogout, portalMode = 'co
 
       if (!isDevPortal && loggedInIsDev) {
         await fbSignOut(auth).catch(() => {});
-        setError('Developer accounts cannot sign in to the Company Admin Portal. Please use the dedicated Developer Portal (/developer-login).');
+        setError('System Admin accounts cannot sign in to the Company Admin Portal. Please use the dedicated System Admin Portal (/developer-login).');
         setLoading(false);
         return;
       }
@@ -420,7 +420,7 @@ export default function Login({ onLogin, currentUser, onLogout, portalMode = 'co
           {/* Card Header */}
           <div style={{ textAlign: 'center', marginBottom: 24 }}>
             <h2 style={{ fontSize: 26, fontWeight: 800, color: '#0F172A', margin: '0 0 6px 0' }}>
-              {isDevPortal ? 'Developer Portal' : 'Company Admin Portal'}
+              {isDevPortal ? 'System Admin Portal' : 'Company Admin Portal'}
             </h2>
             <p style={{ fontSize: 13, color: '#64748B', margin: 0 }}>
               {isDevPortal
@@ -633,7 +633,7 @@ export default function Login({ onLogin, currentUser, onLogout, portalMode = 'co
               onMouseOver={(e) => { if (!loading) e.target.style.background = '#1E40AF'; }}
               onMouseOut={(e) => { if (!loading) e.target.style.background = '#1D4ED8'; }}
             >
-              {loading ? 'Authenticating...' : isDevPortal ? 'Sign In to Developer Portal' : 'Sign In to Company Admin Portal'} <ArrowRight size={16} />
+              {loading ? 'Authenticating...' : isDevPortal ? 'Sign In to System Admin Portal' : 'Sign In to Company Admin Portal'} <ArrowRight size={16} />
             </button>
           </form>
 
@@ -653,7 +653,7 @@ export default function Login({ onLogin, currentUser, onLogout, portalMode = 'co
             <div style={{ fontSize: 11, color: '#64748B', lineHeight: 1.45 }}>
               {isDevPortal ? (
                 <>
-                  <strong style={{ color: '#0284C7' }}>Separate System Provider Portal:</strong> Developers manage subscribed companies, plans, activations, and Company Admin approvals here — outside client company operations.
+                  <strong style={{ color: '#0284C7' }}>Separate System Admin Portal:</strong> System Administrators manage subscribed companies, plans, activations, and Company Admin approvals here — outside client company operations.
                 </>
               ) : (
                 <>

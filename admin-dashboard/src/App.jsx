@@ -23,6 +23,7 @@ import Login from './pages/Login';
 import DeveloperPortal from './pages/DeveloperPortal';
 import DeveloperMonitoring from './pages/DeveloperMonitoring';
 import SubscriptionSupport from './pages/SubscriptionSupport';
+import PublicInquiry from './pages/PublicInquiry';
 
 import TopNav from './components/TopNav';
 import FloatingChatButton from './components/FloatingChatButton';
@@ -209,6 +210,8 @@ function AppContent() {
         />
 
         {/* Dedicated Platform Developer Console Login Page */}
+        <Route path="/inquire" element={<PublicInquiry />} />
+        <Route path="/inquiries" element={<PublicInquiry />} />
         <Route
           path="/developer-login"
           element={

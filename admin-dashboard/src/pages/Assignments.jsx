@@ -111,14 +111,18 @@ const STATUS_STYLE = {
   'Missed Check-Out':  { background: '#FEF3C7', color: '#B45309', dot: '#F59E0B' },
 };
 
-export function buildRouteLegs(assignedSites = [], existingLegs = [], defaultMinutes = 30) {
+export function buildRouteLegs(assignedSites = [], existingLegs = [], defaultMinutes = '') {
   const sitesList = Array.isArray(assignedSites) ? assignedSites.filter(Boolean) : [];
   if (sitesList.length < 2) return [];
   const prevMap = new Map();
   if (Array.isArray(existingLegs)) {
     existingLegs.forEach((leg) => {
       if (leg?.fromSite && leg?.toSite) {
-        prevMap.set(`${leg.fromSite}|||${leg.toSite}`, Number(leg.estimatedMinutes));
+        const raw = leg.estimatedMinutes;
+        prevMap.set(
+          `${leg.fromSite}|||${leg.toSite}`,
+          raw === '' || raw === null || raw === undefined ? '' : Number(raw)
+        );
       }
     });
   }
@@ -126,12 +130,23 @@ export function buildRouteLegs(assignedSites = [], existingLegs = [], defaultMin
   for (let i = 0; i < sitesList.length - 1; i++) {
     const fromSite = sitesList[i];
     const toSite = sitesList[i + 1];
-    const saved = prevMap.get(`${fromSite}|||${toSite}`);
+    const key = `${fromSite}|||${toSite}`;
+    const hasSaved = prevMap.has(key);
+    const saved = prevMap.get(key);
+    let minutesVal;
+    if (hasSaved) {
+      minutesVal = saved === '' ? '' : (Number.isFinite(saved) && saved >= 1 ? saved : '');
+    } else if (defaultMinutes === '' || defaultMinutes === null || defaultMinutes === undefined) {
+      minutesVal = '';
+    } else {
+      const defNum = Number(defaultMinutes);
+      minutesVal = Number.isFinite(defNum) && defNum >= 1 ? defNum : '';
+    }
     legs.push({
       legIndex: i,
       fromSite,
       toSite,
-      estimatedMinutes: Number.isFinite(saved) && saved >= 1 ? saved : Math.max(1, Number(defaultMinutes) || 30),
+      estimatedMinutes: minutesVal,
     });
   }
   return legs;
@@ -609,7 +624,7 @@ const EMPTY = {
   workDays: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'],
   geofenceRadius: 100,
   locationSyncInterval: 30,
-  estimatedTravelTimeMinutes: 30,
+  estimatedTravelTimeMinutes: '',
   routeTravelTimes: [],
 };
 
@@ -657,6 +672,11 @@ export default function Assignments() {
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('All'); // 'All' | 'Fixed Site Employee' | 'Mobile Field Employee'
   const [statusFilter, setStatusFilter] = useState('All'); // 'All' | 'On Duty' | 'Online' | 'Upcoming' | 'Completed' | 'Offline'
+  const [dateFilter, setDateFilter] = useState('today'); // 'today' | 'yesterday' | 'this_month' | 'specific_month'
+  const [specificMonth, setSpecificMonth] = useState(() => {
+    const n = new Date();
+    return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}`;
+  });
   const [modal, setModal] = useState(false);
   const [form, setForm] = useState(EMPTY);
   const [editId, setEditId] = useState(null);
@@ -1216,7 +1236,33 @@ export default function Assignments() {
         ? { pct: dayShiftPct, label: 'Day Shift', color: '#F59E0B' }
         : { pct: customShiftPct, label: 'Flexible', color: '#10B981' };
 
-  const filtered = data
+  const dateFilteredData = React.useMemo(() => {
+    const now = new Date();
+    const pad2 = (n) => String(n).padStart(2, '0');
+    const todayStr = `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}`;
+    const yest = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+    const yestStr = `${yest.getFullYear()}-${pad2(yest.getMonth() + 1)}-${pad2(yest.getDate())}`;
+    const thisMonthPrefix = `${now.getFullYear()}-${pad2(now.getMonth() + 1)}`;
+
+    return data.filter((d) => {
+      if (dateFilter === 'all') return true;
+      const dateStr = extractDateString(d.assignDate || d.scheduleDate || d.date || d.assignmentDate || d.createdAt);
+      if (!dateStr) return false;
+      if (dateFilter === 'today') return dateStr === todayStr;
+      if (dateFilter === 'yesterday') return dateStr === yestStr;
+      if (dateFilter === 'this_month') return dateStr.startsWith(thisMonthPrefix);
+      if (dateFilter === 'specific_month') {
+        if (!specificMonth || !/^\d{4}-\d{2}$/.test(specificMonth)) return true;
+        return dateStr.startsWith(specificMonth);
+      }
+      return true;
+    });
+  }, [data, dateFilter, specificMonth]);
+
+  const dateFilteredFixedCount = dateFilteredData.filter(d => isFixedEmployeeAssignment(d, employees)).length;
+  const dateFilteredMobileCount = dateFilteredData.length - dateFilteredFixedCount;
+
+  const filtered = dateFilteredData
     .filter(d => {
       const isFixedRow = isFixedEmployeeAssignment(d, employees);
       if (categoryFilter === 'Fixed Site Employee' && !isFixedRow) return false;
@@ -1954,13 +2000,69 @@ export default function Assignments() {
       <Toast toasts={toasts} />
       <div className="page-body responsive-split-layout" style={{ '--sidebar-col': '320px', gap: 20, alignItems: 'flex-start' }}>
         <div className="widget" style={{ padding: 0, overflow: 'hidden' }}>
+          {/* Date Category Filter Bar: Today / Yesterday / This Month / Specific Month */}
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, padding: '12px 16px', borderBottom: '1px solid #F1F5F9', background: '#FFFFFF', flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', background: '#F8FAFC', padding: '5px 7px', borderRadius: 12, border: '1px solid #E2E8F0' }}>
+              <Calendar size={15} color="#4F46E5" style={{ marginLeft: 4 }} />
+              {[
+                { id: 'today', label: 'Today' },
+                { id: 'yesterday', label: 'Yesterday' },
+                { id: 'this_month', label: 'This Month' },
+                { id: 'specific_month', label: 'Specific Month' },
+              ].map(opt => {
+                const active = dateFilter === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => { setDateFilter(opt.id); setPage(1); }}
+                    style={{
+                      padding: '6px 12px',
+                      borderRadius: 8,
+                      border: 'none',
+                      background: active ? '#4F46E5' : 'transparent',
+                      color: active ? '#FFFFFF' : '#475569',
+                      fontWeight: 700,
+                      fontSize: 12,
+                      cursor: 'pointer',
+                      transition: 'all 0.15s ease',
+                    }}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+              {dateFilter === 'specific_month' && (
+                <input
+                  type="month"
+                  value={specificMonth}
+                  onChange={(e) => { setSpecificMonth(e.target.value); setPage(1); }}
+                  style={{
+                    padding: '5px 9px',
+                    borderRadius: 8,
+                    border: '1.5px solid #C7D2FE',
+                    background: '#EEF2FF',
+                    color: '#1E1B4B',
+                    fontSize: 12,
+                    fontWeight: 700,
+                    outline: 'none',
+                    cursor: 'pointer',
+                  }}
+                />
+              )}
+            </div>
+            <div style={{ fontSize: 11.5, color: '#64748B', fontWeight: 500 }}>
+              Manage Fixed &amp; Mobile deployments and switch work types in one place
+            </div>
+          </div>
+
           {/* Category Filter Tabs: All / Fixed Site / Mobile Field */}
-          <div style={{ display: 'flex', gap: 8, padding: '14px 16px 10px', borderBottom: '1px solid #F1F5F9', background: '#FAFBFC', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between' }}>
+          <div style={{ display: 'flex', gap: 8, padding: '12px 16px 10px', borderBottom: '1px solid #F1F5F9', background: '#FAFBFC', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between' }}>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               {[
-                { key: 'All', label: 'All Assignments', count: data.length, icon: ClipboardList, activeBg: '#1E5ADB', activeText: '#FFFFFF', inactiveBg: '#FFFFFF', inactiveBorder: '#E2E8F0' },
-                { key: 'Fixed Site Employee', label: 'Fixed Site', count: fixedAssignmentsCount, icon: Building2, activeBg: '#1E40AF', activeText: '#FFFFFF', inactiveBg: '#EFF6FF', inactiveBorder: '#BFDBFE' },
-                { key: 'Mobile Field Employee', label: 'Mobile Field', count: mobileAssignmentsCount, icon: Truck, activeBg: '#D97706', activeText: '#FFFFFF', inactiveBg: '#FFFBEB', inactiveBorder: '#FDE68A' },
+                { key: 'All', label: 'All Assignments', count: dateFilteredData.length, icon: ClipboardList, activeBg: '#1E5ADB', activeText: '#FFFFFF', inactiveBg: '#FFFFFF', inactiveBorder: '#E2E8F0' },
+                { key: 'Fixed Site Employee', label: 'Fixed Site', count: dateFilteredFixedCount, icon: Building2, activeBg: '#1E40AF', activeText: '#FFFFFF', inactiveBg: '#EFF6FF', inactiveBorder: '#BFDBFE' },
+                { key: 'Mobile Field Employee', label: 'Mobile Field', count: dateFilteredMobileCount, icon: Truck, activeBg: '#D97706', activeText: '#FFFFFF', inactiveBg: '#FFFBEB', inactiveBorder: '#FDE68A' },
               ].map((tab) => {
                 const IconComp = tab.icon;
                 const isActive = categoryFilter === tab.key;
@@ -2000,9 +2102,6 @@ export default function Assignments() {
                   </button>
                 );
               })}
-            </div>
-            <div style={{ fontSize: 11.5, color: '#64748B', fontWeight: 500 }}>
-              Manage Fixed &amp; Mobile deployments and switch work types in one place
             </div>
           </div>
 
@@ -2890,7 +2989,7 @@ export default function Assignments() {
                                         ...p,
                                         assignedSites: next,
                                         site: next.join(', '),
-                                        routeTravelTimes: buildRouteLegs(next, p.routeTravelTimes, p.estimatedTravelTimeMinutes || 30),
+                                        routeTravelTimes: buildRouteLegs(next, p.routeTravelTimes, ''),
                                       }));
                                     }}
                                     style={{ accentColor: '#D97706', width: 15, height: 15, cursor: 'pointer' }}
@@ -2922,7 +3021,7 @@ export default function Assignments() {
                                   ...p,
                                   assignedSites: allNames,
                                   site: allNames.join(', '),
-                                  routeTravelTimes: buildRouteLegs(allNames, p.routeTravelTimes, p.estimatedTravelTimeMinutes || 30),
+                                  routeTravelTimes: buildRouteLegs(allNames, p.routeTravelTimes, ''),
                                 }));
                               }}
                               style={{ fontSize: 11, fontWeight: 600, color: '#1E5ADB', background: 'none', border: 'none', cursor: 'pointer', textDecoration: 'underline' }}
@@ -3061,27 +3160,27 @@ export default function Assignments() {
                 </div>
 
                 {form.workType !== 'Fixed Site Employee' && (() => {
-                  const legs = buildRouteLegs(form.assignedSites, form.routeTravelTimes, form.estimatedTravelTimeMinutes || 30);
+                  const legs = buildRouteLegs(form.assignedSites, form.routeTravelTimes, '');
                   if (legs.length === 0) {
                     return (
                       <div style={{ gridColumn: '1 / -1' }}>
                         <label style={{ fontSize: 11, fontWeight: 700, color: '#475569', display: 'block', marginBottom: 5 }}>
-                          Est. Travel Time (min)
+                          Est. Travel Time (min) — Optional / Any Duration
                         </label>
                         <input
                           type="text"
                           inputMode="numeric"
-                          value={form.estimatedTravelTimeMinutes ?? 30}
+                          placeholder="Any minutes (e.g. 15, 45, 90)"
+                          value={form.estimatedTravelTimeMinutes ?? ''}
                           onKeyDown={blockLettersKeyDown}
                           onChange={e => {
                             const clean = sanitizeIntegerInput(e.target.value);
                             setForm(p => ({ ...p, estimatedTravelTimeMinutes: clean === '' ? '' : Number(clean) }));
                           }}
-                          onBlur={() => setForm(p => ({ ...p, estimatedTravelTimeMinutes: Math.max(1, Number(p.estimatedTravelTimeMinutes) || 30) }))}
                           style={{ width: '100%', padding: '8px 12px', borderRadius: 10, border: '1.5px solid #E2E8F0', fontSize: 13, outline: 'none', background: '#FFFFFF', boxSizing: 'border-box', fontWeight: 600 }}
                         />
                         <div style={{ fontSize: 10.5, color: '#64748B', marginTop: 4 }}>
-                          Select 2 or more sites above to configure individual travel times for each route leg.
+                          Select 2 or more sites above to configure custom travel times for each route leg (or leave blank for flexible travel time).
                         </div>
                       </div>
                     );
@@ -3093,7 +3192,7 @@ export default function Assignments() {
                           <Truck size={13} color="#D97706" /> Separate Travel Time Per Route (minutes)
                         </label>
                         <span style={{ fontSize: 10, fontWeight: 700, color: '#64748B' }}>
-                          {legs.length} route {legs.length === 1 ? 'leg' : 'legs'}
+                          {legs.length} route {legs.length === 1 ? 'leg' : 'legs'} &bull; flexible
                         </span>
                       </div>
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -3111,30 +3210,27 @@ export default function Assignments() {
                               <input
                                 type="text"
                                 inputMode="numeric"
-                                value={leg.estimatedMinutes}
+                                placeholder="Any"
+                                value={leg.estimatedMinutes ?? ''}
                                 onKeyDown={blockLettersKeyDown}
                                 onChange={e => {
                                   const clean = sanitizeIntegerInput(e.target.value);
                                   const mins = clean === '' ? '' : Number(clean);
                                   setForm(p => {
-                                    const currentLegs = buildRouteLegs(p.assignedSites, p.routeTravelTimes, p.estimatedTravelTimeMinutes || 30);
+                                    const currentLegs = buildRouteLegs(p.assignedSites, p.routeTravelTimes, '');
                                     const updatedLegs = currentLegs.map((item, i) => i === idx ? { ...item, estimatedMinutes: mins } : item);
                                     return { ...p, routeTravelTimes: updatedLegs };
                                   });
                                 }}
-                                onBlur={() => {
-                                  setForm(p => {
-                                    const currentLegs = buildRouteLegs(p.assignedSites, p.routeTravelTimes, p.estimatedTravelTimeMinutes || 30);
-                                    const updatedLegs = currentLegs.map((item, i) => i === idx ? { ...item, estimatedMinutes: Math.max(1, Number(item.estimatedMinutes) || 15) } : item);
-                                    return { ...p, routeTravelTimes: updatedLegs };
-                                  });
-                                }}
-                                style={{ width: 64, padding: '6px 8px', borderRadius: 8, border: '1.5px solid #E2E8F0', fontSize: 13, fontWeight: 700, textAlign: 'center', outline: 'none', color: '#0F172A' }}
+                                style={{ width: 72, padding: '6px 8px', borderRadius: 8, border: '1.5px solid #E2E8F0', fontSize: 13, fontWeight: 700, textAlign: 'center', outline: 'none', color: '#0F172A' }}
                               />
                               <span style={{ fontSize: 11, fontWeight: 600, color: '#64748B' }}>min</span>
                             </div>
                           </div>
                         ))}
+                      </div>
+                      <div style={{ fontSize: 10.5, color: '#64748B', marginTop: 5 }}>
+                        Enter any custom minutes per route (e.g. 15, 45, 90) or leave blank for flexible travel time during traffic or emergencies.
                       </div>
                     </div>
                   );

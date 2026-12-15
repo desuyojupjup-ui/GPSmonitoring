@@ -13,6 +13,7 @@ import {
 import { db, collection, onSnapshot, query } from '../firebase';
 import { showToast } from '../utils/toast';
 import { useCompany } from '../utils/companyContext';
+import { matchesAttendanceDateFilter } from './Attendance';
 
 const STATUS_STYLES = {
   'Completed':     { bg: '#ECFDF5', color: '#065F46', border: '#A7F3D0', dot: '#10B981' },
@@ -63,7 +64,11 @@ export default function ReportsPage() {
   const [rawAttendance, setRawAttendance] = useState([]);
   const [search, setSearch] = useState('');
   const [reportType, setReportType] = useState('all');
-  const [dateRange, setDateRange] = useState('Today');
+  const [dateFilter, setDateFilter] = useState('today'); // 'today' | 'yesterday' | 'this_month' | 'specific_month'
+  const [specificMonth, setSpecificMonth] = useState(() => {
+    const n = new Date();
+    return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}`;
+  });
   const [selectedReport, setSelectedReport] = useState(null);
 
   const employees = React.useMemo(() => rawEmployees.filter(matchesCompany), [rawEmployees, matchesCompany]);
@@ -109,8 +114,11 @@ export default function ReportsPage() {
     }
   }, []);
 
-  // Pure Firestore attendance collection data (NO sample data)
-  const displayReports = attendance;
+  // Pure Firestore attendance collection data filtered by selected Date Category
+  const displayReports = React.useMemo(() => {
+    const now = new Date();
+    return attendance.filter(r => matchesAttendanceDateFilter(r, dateFilter, specificMonth, now));
+  }, [attendance, dateFilter, specificMonth]);
 
   const resolveEmployeeIdNumber = (row) => {
     if (!row) return 'N/A';
@@ -279,19 +287,55 @@ export default function ReportsPage() {
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
-          {/* Date Range Selector */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, background: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: '8px', padding: '6px 12px' }}>
-            <Calendar size={14} color="#64748B" />
-            <select
-              value={dateRange}
-              onChange={e => setDateRange(e.target.value)}
-              style={{ border: 'none', background: 'transparent', outline: 'none', fontSize: '12px', fontWeight: '700', color: '#0F172A', cursor: 'pointer' }}
-            >
-              <option value="Today">Today ({new Date().toLocaleDateString()})</option>
-              <option value="Yesterday">Yesterday</option>
-              <option value="Last 7 Days">Last 7 Days</option>
-              <option value="This Month">This Month</option>
-            </select>
+          {/* Date Category Filter Bar (Today, Yesterday, This Month, Specific Month) */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', background: '#FFFFFF', padding: '5px 7px', borderRadius: 12, border: '1px solid #E2E8F0', boxShadow: '0 1px 4px rgba(0,0,0,0.04)' }}>
+            <Calendar size={15} color="#4F46E5" style={{ marginLeft: 4 }} />
+            {[
+              { id: 'today', label: 'Today' },
+              { id: 'yesterday', label: 'Yesterday' },
+              { id: 'this_month', label: 'This Month' },
+              { id: 'specific_month', label: 'Specific Month' },
+            ].map(opt => {
+              const active = dateFilter === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setDateFilter(opt.id)}
+                  style={{
+                    padding: '6px 12px',
+                    borderRadius: 8,
+                    border: 'none',
+                    background: active ? '#4F46E5' : 'transparent',
+                    color: active ? '#FFFFFF' : '#475569',
+                    fontWeight: 700,
+                    fontSize: 12,
+                    cursor: 'pointer',
+                    transition: 'all 0.15s ease',
+                  }}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+            {dateFilter === 'specific_month' && (
+              <input
+                type="month"
+                value={specificMonth}
+                onChange={(e) => setSpecificMonth(e.target.value)}
+                style={{
+                  padding: '5px 9px',
+                  borderRadius: 8,
+                  border: '1.5px solid #C7D2FE',
+                  background: '#EEF2FF',
+                  color: '#1E1B4B',
+                  fontSize: 12,
+                  fontWeight: 700,
+                  outline: 'none',
+                  cursor: 'pointer',
+                }}
+              />
+            )}
           </div>
 
           {/* Export CSV Button */}

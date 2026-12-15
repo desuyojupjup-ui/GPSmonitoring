@@ -1540,6 +1540,41 @@ export default function DeveloperSubscriptionPanels({
               style={{ width: '100%', padding: '9px 12px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 13, fontFamily: 'inherit', boxSizing: 'border-box' }}
             />
           </div>
+          <div style={{ gridColumn: '1 / -1', padding: '12px 14px', borderRadius: 10, background: '#F0FDF4', border: '1px solid #86EFAC', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+            <div>
+              <div style={{ fontSize: 11, fontWeight: 800, color: '#166534', textTransform: 'uppercase' }}>
+                Public Inquiry Link (Shareable for Prospective Company Owners)
+              </div>
+              <div style={{ fontSize: 13, fontWeight: 700, color: '#0F172A', fontFamily: 'monospace', marginTop: 3 }}>
+                {typeof window !== 'undefined' ? `${window.location.origin}/inquire` : 'https://gpsmonitoring.vercel.app/inquire'}
+              </div>
+            </div>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button
+                type="button"
+                onClick={async () => {
+                  const url = typeof window !== 'undefined' ? `${window.location.origin}/inquire` : 'https://gpsmonitoring.vercel.app/inquire';
+                  try {
+                    await navigator.clipboard.writeText(url);
+                    showToast('Public Link Copied', `${url} copied to clipboard.`, 'success');
+                  } catch {
+                    showToast('Public Inquiry Link', url, 'info');
+                  }
+                }}
+                style={{ padding: '7px 12px', borderRadius: 8, border: '1px solid #86EFAC', background: '#FFFFFF', color: '#166534', fontWeight: 700, fontSize: 12, cursor: 'pointer' }}
+              >
+                Copy Public Link
+              </button>
+              <a
+                href="/inquire"
+                target="_blank"
+                rel="noopener noreferrer"
+                style={{ padding: '7px 12px', borderRadius: 8, border: 'none', background: '#16A34A', color: '#FFFFFF', fontWeight: 700, fontSize: 12, textDecoration: 'none' }}
+              >
+                Open Page
+              </a>
+            </div>
+          </div>
           <div style={{ gridColumn: '1 / -1', padding: '12px 14px', borderRadius: 10, background: '#EFF6FF', border: '1px solid #BFDBFE', fontSize: 12, color: '#1E3A8A', lineHeight: 1.55 }}>
             <strong>Gmail Notifications (Automatic):</strong> All company inquiries &amp; payment submissions are emailed directly to the <strong>Developer Gmail</strong> above, and your replies or payment approvals automatically email the <strong>Company&apos;s Gmail</strong>.
             <div style={{ marginTop: 4, fontSize: 11.5, color: '#334155' }}>
