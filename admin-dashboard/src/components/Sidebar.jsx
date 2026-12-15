@@ -12,7 +12,7 @@ import logoImage from '../assets/logo.png';
 
 const developerNavItems = [
   { to: '/developer',            icon: Building2,  label: 'Companies & Plans' },
-  { to: '/developer/monitoring', icon: Activity,   label: 'System Monitoring' },
+  { to: '/developer/monitoring', icon: Activity,   label: 'System Management' },
   { to: '/developer/logs',       icon: ScrollText, label: 'Platform Logs' },
   { to: '/developer/settings',   icon: Settings,   label: 'System Admin Settings' },
 ];

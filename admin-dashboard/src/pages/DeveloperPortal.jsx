@@ -944,7 +944,7 @@ export default function DeveloperPortal() {
               borderRadius: 10, padding: '10px 16px', fontWeight: 700, fontSize: 13, cursor: 'pointer'
             }}
           >
-            <Activity size={16} /> System Monitoring
+            <Activity size={16} /> System Management
           </button>
         </div>
       </div>

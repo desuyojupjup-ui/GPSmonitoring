@@ -357,7 +357,7 @@ export default function TopNav({ user, onLogout, onMenuToggle }) {
   let description = userIsDeveloper ? 'Manage subscribed companies, plans, activations & Company Admin approvals' : 'Overview of your workforce';
   switch (location.pathname) {
     case '/developer': title = 'System Admin'; description = 'Manage client companies, subscriptions, plans, activations & Company Admin approvals'; break;
-    case '/developer/monitoring': title = 'System Monitoring & Support'; description = 'Real-time platform health, tenant seat utilization & customer support notices'; break;
+    case '/developer/monitoring': title = 'System Management'; description = 'Real-time platform health, tenant seat utilization & customer support notices'; break;
     case '/developer/logs': title = 'Platform Logs'; description = 'System-wide administrative & platform audit trail'; break;
     case '/developer/settings': title = 'System Admin Settings'; description = 'System provider profile, security & preferences'; break;
     case '/': title = 'Dashboard'; description = 'Overview of your workforce and key metrics'; break;
@@ -1047,7 +1047,7 @@ export default function TopNav({ user, onLogout, onMenuToggle }) {
               {userIsDeveloper ? (
                 <>
                   <div className="user-menu-item" onClick={() => { setShowUserMenu(false); navigate('/developer'); }}><Building2 size={14} /> <span>Companies &amp; Plans</span></div>
-                  <div className="user-menu-item" onClick={() => { setShowUserMenu(false); navigate('/developer/monitoring'); }}><Activity size={14} /> <span>System Monitoring</span></div>
+                  <div className="user-menu-item" onClick={() => { setShowUserMenu(false); navigate('/developer/monitoring'); }}><Activity size={14} /> <span>System Management</span></div>
                   <div className="user-menu-item" onClick={() => { setShowUserMenu(false); navigate('/developer/logs'); }}><ScrollText size={14} /> <span>Platform Logs</span></div>
                   <div className="user-menu-item" onClick={() => { setShowUserMenu(false); navigate('/developer/settings'); }}><Settings size={14} /> <span>System Admin Settings</span></div>
                 </>
