@@ -8,7 +8,7 @@
 
 export const DEFAULT_PROVIDER_SUPPORT = {
   providerName: 'SUBAI System Provider',
-  email: 'onanoymoushackers@gmail.com',
+  email: 'kiara.minoza@gmail.com',
   phone: '+63 917 123 4567',
   businessHours: 'Mon – Sat, 8:00 AM – 6:00 PM (PHT)',
   website: 'https://subai.com',
