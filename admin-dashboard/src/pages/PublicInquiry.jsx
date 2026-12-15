@@ -1,8 +1,7 @@
 import React, { useState, useEffect } from 'react';
-import { Link } from 'react-router-dom';
 import {
   HelpCircle, Mail, Phone, Clock, Copy, MessageSquare, Send,
-  CheckCircle2, Sparkles, ArrowRight, Building2
+  CheckCircle2, Sparkles, Building2
 } from 'lucide-react';
 import { db, collection, doc, onSnapshot, addDoc, serverTimestamp } from '../firebase';
 import { showToast } from '../utils/toast';
@@ -159,25 +158,6 @@ export default function PublicInquiry() {
             </div>
           </div>
         </div>
-        <Link
-          to="/login"
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: 6,
-            padding: '9px 15px',
-            borderRadius: 10,
-            border: '1px solid #CBD5E1',
-            background: '#FFFFFF',
-            color: '#0F172A',
-            fontWeight: 700,
-            fontSize: 12.5,
-            textDecoration: 'none',
-            boxShadow: '0 2px 6px rgba(15, 23, 42, 0.04)',
-          }}
-        >
-          Company Admin Sign In <ArrowRight size={14} />
-        </Link>
       </div>
 
       {/* Main Content Container */}
