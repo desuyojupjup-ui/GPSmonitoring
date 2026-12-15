@@ -27,6 +27,7 @@ import {
 
 import { isDeveloper } from '../utils/roles';
 import { DEFAULT_PROVIDER_SUPPORT, DEFAULT_SUBSCRIPTION_PLANS } from '../utils/subscriptionUtils';
+import { notifyDeveloperOfInquiry } from '../services/emailNotificationService';
 
 export default function Login({ onLogin, currentUser, onLogout, portalMode = 'company' }) {
   const navigate = useNavigate();
@@ -101,6 +102,17 @@ export default function Login({ onLogin, currentUser, onLogout, portalMode = 'co
         createdAtMs: Date.now(),
         createdAt: serverTimestamp(),
       });
+      await notifyDeveloperOfInquiry({
+        developerEmail: providerSupport?.email || '',
+        companyName: inquiryForm.companyName.trim(),
+        contactName: inquiryForm.contactName.trim(),
+        contactEmail: inquiryForm.contactEmail.trim().toLowerCase(),
+        contactPhone: inquiryForm.contactPhone.trim(),
+        type: 'Subscription Inquiry',
+        requestedPlan: inquiryForm.requestedPlan || 'Monthly Plan',
+        message: inquiryForm.message.trim() || `Interested in subscribing to ${inquiryForm.requestedPlan}.`,
+        source: 'Login Page (/login)',
+      }).catch(() => {});
       setInquirySent(true);
       showToast('Inquiry Submitted', 'The SUBAI System Provider will contact you shortly to discuss your plan and activate your company account.', 'success');
     } catch (err) {

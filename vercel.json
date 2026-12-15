@@ -1,7 +1,7 @@
 {
   "buildCommand": "cd admin-dashboard && npm run build",
   "outputDirectory": "admin-dashboard/dist",
-  "installCommand": "cd admin-dashboard && npm install",
+  "installCommand": "npm install && cd admin-dashboard && npm install",
   "rewrites": [
     { "source": "/((?!api/|assets/|.*\\..*).*)", "destination": "/index.html" }
   ]

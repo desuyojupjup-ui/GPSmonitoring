@@ -11,6 +11,12 @@ import { showToast, showConfirmDelete } from '../utils/toast';
 import PaymentMethodLogo from './PaymentMethodLogo';
 import { isDeveloper } from '../utils/roles';
 import {
+  notifyCompanyOfInquiryReply,
+  notifyCompanyOfPaymentDecision,
+  sendTestProviderEmail,
+  fetchGmailInboxInquiries,
+} from '../services/emailNotificationService';
+import {
   DEFAULT_PROVIDER_SUPPORT,
   DEFAULT_PAYMENT_METHODS,
   PAYMENT_METHOD_TYPES,
@@ -114,6 +120,14 @@ export default function DeveloperSubscriptionPanels({
   // Provider Support Contact Form
   const [supportForm, setSupportForm] = useState(providerSupport);
   const [savingSupport, setSavingSupport] = useState(false);
+  const [sendingTestEmail, setSendingTestEmail] = useState(false);
+
+  // Inquiry Reply Modal (replies in-system + notifies Company Gmail)
+  const [replyInquiryTarget, setReplyInquiryTarget] = useState(null);
+  const [replyMessage, setReplyMessage] = useState('');
+  const [replyStatus, setReplyStatus] = useState('Contacted');
+  const [sendingReply, setSendingReply] = useState(false);
+  const [syncingGmail, setSyncingGmail] = useState(false);
 
   React.useEffect(() => {
     setSupportForm({ ...DEFAULT_PROVIDER_SUPPORT, ...providerSupport });
@@ -277,7 +291,7 @@ export default function DeveloperSubscriptionPanels({
         companyId: req.companyId,
       }).catch(() => {});
 
-      // 6. Notify Company Owner
+      // 6. Notify Company Owner (In-System + Gmail)
       await addDoc(collection(db, 'notifications'), {
         companyId: req.companyId,
         type: 'SUBSCRIPTION_APPROVED',
@@ -289,9 +303,24 @@ export default function DeveloperSubscriptionPanels({
         createdAt: serverTimestamp(),
       }).catch(() => {});
 
+      const companyEmail = req.ownerEmail || targetCompany?.ownerEmail || '';
+      const emailRes = await notifyCompanyOfPaymentDecision({
+        companyEmail,
+        developerEmail: providerSupport?.email || '',
+        companyName: req.companyName || targetCompany?.name || 'Company',
+        planName: planLabel,
+        billingAmount,
+        decision: 'approved',
+        startDate: formatLongDate(newStartDate),
+        expirationDate: formatLongDate(newExpirationDate),
+        maxEmployees,
+        paymentReferenceNo: req.paymentReferenceNo || '',
+        transactionRefNo: req.transactionRefNo || '',
+      });
+
       showToast(
         'Payment Approved & Subscription Activated',
-        `${req.companyName} is now active on ${planLabel} until ${formatLongDate(newExpirationDate)}.`,
+        `${req.companyName} is now active on ${planLabel} until ${formatLongDate(newExpirationDate)}.${emailRes.sent ? ` Gmail sent to ${companyEmail}.` : ''}`,
         'success'
       );
       setReceiptModalReq(null);
@@ -365,9 +394,23 @@ export default function DeveloperSubscriptionPanels({
         createdAt: serverTimestamp(),
       }).catch(() => {});
 
+      const targetCo = companies.find((c) => c.id === req.companyId);
+      const companyEmail = req.ownerEmail || targetCo?.ownerEmail || '';
+      const emailRes = await notifyCompanyOfPaymentDecision({
+        companyEmail,
+        developerEmail: providerSupport?.email || '',
+        companyName: req.companyName || targetCo?.name || 'Company',
+        planName: req.planName || 'Subscription',
+        billingAmount: Number(req.billingAmount) || 0,
+        decision: isReject ? 'rejected' : 'reupload',
+        reason: cleanReason,
+        paymentReferenceNo: req.paymentReferenceNo || '',
+        transactionRefNo: req.transactionRefNo || '',
+      });
+
       showToast(
         isReject ? 'Payment Rejected' : 'New Receipt Requested',
-        `${req.companyName} has been notified.`,
+        `${req.companyName} has been notified${emailRes.sent ? ` (Gmail sent to ${companyEmail})` : ''}.`,
         'success'
       );
       setActionPrompt(null);
@@ -670,6 +713,160 @@ export default function DeveloperSubscriptionPanels({
     }
   };
 
+  const openReplyInquiryModal = (inq) => {
+    setReplyInquiryTarget(inq);
+    setReplyMessage(inq.developerReply || '');
+    setReplyStatus(inq.status && inq.status !== 'New' ? inq.status : 'Resolved');
+  };
+
+  const handleSendInquiryReply = async (e) => {
+    e.preventDefault();
+    if (!replyInquiryTarget) return;
+    const cleanReply = replyMessage.trim();
+    if (!cleanReply) {
+      return showToast('Reply Required', 'Please enter a reply message to send to the company.', 'warning');
+    }
+    const adminEmail = currentUser?.email || 'developer@subai.com';
+    setSendingReply(true);
+    try {
+      await updateDoc(doc(db, 'customer_inquiries', replyInquiryTarget.id), {
+        developerReply: cleanReply,
+        status: replyStatus || 'Resolved',
+        repliedBy: adminEmail,
+        repliedAtMs: Date.now(),
+        repliedAt: serverTimestamp(),
+        handledBy: adminEmail,
+        updatedAt: serverTimestamp(),
+      });
+
+      if (replyInquiryTarget.companyId) {
+        await addDoc(collection(db, 'notifications'), {
+          companyId: replyInquiryTarget.companyId,
+          type: 'SYSTEM_PROVIDER_REPLY',
+          severity: 'info',
+          title: `Reply from SUBAI System Provider (${replyStatus})`,
+          message: cleanReply,
+          read: false,
+          createdAtMs: Date.now(),
+          createdAt: serverTimestamp(),
+        }).catch(() => {});
+      }
+
+      const matchedCo = replyInquiryTarget.companyId
+        ? companies.find((c) => c.id === replyInquiryTarget.companyId)
+        : null;
+      const targetEmail = replyInquiryTarget.contactEmail || matchedCo?.ownerEmail || '';
+      const emailRes = await notifyCompanyOfInquiryReply({
+        companyEmail: targetEmail,
+        developerEmail: providerSupport?.email || '',
+        companyName: replyInquiryTarget.companyName || matchedCo?.name || '',
+        contactName: replyInquiryTarget.contactName || '',
+        inquiryType: replyInquiryTarget.type || 'Subscription Inquiry',
+        replyMessage: cleanReply,
+        status: replyStatus,
+      });
+
+      await recordSystemActivityLog({
+        action: `Replied to ${replyInquiryTarget.companyName || replyInquiryTarget.contactName} inquiry (${replyStatus})`,
+        module: 'System',
+        status: 'Success',
+        user: adminEmail,
+        companyId: replyInquiryTarget.companyId || 'company_default',
+      }).catch(() => {});
+
+      showToast(
+        'Reply Saved & Sent',
+        emailRes.sent
+          ? `Reply saved in system and emailed to ${targetEmail}.`
+          : `Reply saved in system${emailRes.notConfigured ? ' (configure GMAIL_USER & GMAIL_APP_PASSWORD in Vercel to also send Gmail)' : ''}.`,
+        'success'
+      );
+      setReplyInquiryTarget(null);
+      setReplyMessage('');
+    } catch (err) {
+      showToast('Reply Failed', err.message || 'Could not send reply.', 'error');
+    } finally {
+      setSendingReply(false);
+    }
+  };
+
+  const handleSendTestEmail = async () => {
+    const target = (supportForm.email || '').trim();
+    if (!target || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(target)) {
+      return showToast('Valid Gmail Required', 'Enter your Developer Gmail address in the Email Support field first.', 'warning');
+    }
+    setSendingTestEmail(true);
+    try {
+      const res = await sendTestProviderEmail({ toEmail: target });
+      if (res.sent) {
+        showToast('Test Gmail Sent!', `Check your inbox at ${target}.`, 'success');
+      } else if (res.notConfigured) {
+        showToast('Gmail SMTP Not Configured Yet', 'Add GMAIL_USER and GMAIL_APP_PASSWORD in Vercel Environment Variables and redeploy.', 'warning');
+      } else {
+        showToast('Test Failed', res.error || 'Could not send test email.', 'error');
+      }
+    } finally {
+      setSendingTestEmail(false);
+    }
+  };
+
+  const handleSyncGmailInbox = async () => {
+    if (!requireSystemProvider()) return;
+    setSyncingGmail(true);
+    try {
+      const res = await fetchGmailInboxInquiries();
+      if (res.notConfigured) {
+        return showToast('Gmail Not Configured', 'Set GMAIL_USER and GMAIL_APP_PASSWORD in Vercel Environment Variables to sync Gmail.', 'warning');
+      }
+      if (!res.ok) {
+        return showToast('Gmail Sync Failed', res.error || 'Could not read Gmail inbox.', 'error');
+      }
+
+      const existingMsgIds = new Set(
+        inquiries.map((i) => String(i.gmailMessageId || '').trim()).filter(Boolean)
+      );
+
+      let importedCount = 0;
+      for (const em of res.emails) {
+        const msgId = String(em.gmailMessageId || '').trim();
+        if (!msgId || existingMsgIds.has(msgId)) continue;
+        existingMsgIds.add(msgId);
+
+        const matchedCo = companies.find(
+          (c) => String(c.ownerEmail || '').trim().toLowerCase() === String(em.fromEmail || '').trim().toLowerCase()
+        );
+
+        await addDoc(collection(db, 'customer_inquiries'), {
+          type: 'Direct Gmail Inquiry',
+          source: 'Direct Gmail',
+          gmailMessageId: msgId,
+          gmailSubject: em.subject || '',
+          companyId: matchedCo?.id || '',
+          companyName: matchedCo?.name || em.fromName || 'Direct Gmail Sender',
+          contactName: matchedCo?.ownerName || em.fromName || em.fromEmail,
+          contactEmail: em.fromEmail,
+          contactPhone: matchedCo?.phone || '',
+          requestedPlan: matchedCo?.planLabel || matchedCo?.plan || '',
+          message: em.message || em.subject || '(No message body)',
+          status: 'New',
+          createdAtMs: em.dateMs || Date.now(),
+          createdAt: serverTimestamp(),
+        });
+        importedCount++;
+      }
+
+      if (importedCount > 0) {
+        showToast('Gmail Inbox Synced', `Imported ${importedCount} new inquiry email(s) from ${res.mailbox || 'Gmail'}.`, 'success');
+      } else {
+        showToast('Gmail Up to Date', `Checked ${res.mailbox || 'Gmail'} — no new inquiry emails to import.`, 'info');
+      }
+    } catch (err) {
+      showToast('Gmail Sync Error', err.message || 'Could not import Gmail messages.', 'error');
+    } finally {
+      setSyncingGmail(false);
+    }
+  };
+
   // ── Provider Support Contact Save ───────────────────────────────────────
   const handleSaveSupportContact = async (e) => {
     e.preventDefault();
@@ -769,6 +966,16 @@ export default function DeveloperSubscriptionPanels({
           })}
         </div>
 
+        {activeTab === 'inquiries' && (
+          <button
+            type="button"
+            disabled={syncingGmail}
+            onClick={handleSyncGmailInbox}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '7px 13px', marginBottom: 6, borderRadius: 8, border: '1px solid #BFDBFE', background: '#EFF6FF', color: '#1D4ED8', fontSize: 12, fontWeight: 700, cursor: syncingGmail ? 'not-allowed' : 'pointer', whiteSpace: 'nowrap', opacity: syncingGmail ? 0.7 : 1 }}
+          >
+            <RefreshCw size={13} /> {syncingGmail ? 'Syncing Gmail...' : 'Sync Gmail Inbox'}
+          </button>
+        )}
         {activeTab === 'methods' && (
           <button
             type="button"
@@ -1115,6 +1322,11 @@ export default function DeveloperSubscriptionPanels({
                           </span>
                         )}
                         <div style={{ color: '#475569', lineHeight: 1.4 }}>{inq.message}</div>
+                        {inq.developerReply && (
+                          <div style={{ marginTop: 6, padding: '6px 9px', borderRadius: 7, background: '#F0FDF4', border: '1px solid #BBF7D0', fontSize: 11.5, color: '#166534' }}>
+                            <strong>Reply:</strong> {inq.developerReply}
+                          </div>
+                        )}
                       </td>
                       <td style={{ padding: '11px 12px', color: '#64748B', whiteSpace: 'nowrap' }}>
                         {formatLongDate(inq.createdAt || (inq.createdAtMs ? new Date(inq.createdAtMs) : null))}
@@ -1136,6 +1348,14 @@ export default function DeveloperSubscriptionPanels({
                       </td>
                       <td style={{ padding: '11px 12px', whiteSpace: 'nowrap' }}>
                         <div style={{ display: 'flex', gap: 6 }}>
+                          <button
+                            type="button"
+                            onClick={() => openReplyInquiryModal(inq)}
+                            title="Reply & Email Company Gmail"
+                            style={{ padding: '5px 9px', borderRadius: 6, border: '1px solid #BFDBFE', background: '#EFF6FF', color: '#1D4ED8', fontSize: 11, fontWeight: 700, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                          >
+                            <Mail size={11} /> Reply
+                          </button>
                           {matchedCompany && onExtendCompany && (
                             <button
                               type="button"
@@ -1286,11 +1506,12 @@ export default function DeveloperSubscriptionPanels({
             />
           </div>
           <div>
-            <label style={{ display: 'block', fontSize: 12, fontWeight: 700, color: '#334155', marginBottom: 5 }}>Email Support</label>
+            <label style={{ display: 'block', fontSize: 12, fontWeight: 700, color: '#334155', marginBottom: 5 }}>Developer Gmail / Email Support (Receives Inquiries)</label>
             <input
               type="email"
               value={supportForm.email}
               onChange={(e) => setSupportForm({ ...supportForm, email: e.target.value })}
+              placeholder="e.g. yourgmail@gmail.com"
               style={{ width: '100%', padding: '9px 12px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 13, boxSizing: 'border-box' }}
             />
           </div>
@@ -1319,7 +1540,21 @@ export default function DeveloperSubscriptionPanels({
               style={{ width: '100%', padding: '9px 12px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 13, fontFamily: 'inherit', boxSizing: 'border-box' }}
             />
           </div>
-          <div style={{ gridColumn: '1 / -1', display: 'flex', justifyContent: 'flex-end' }}>
+          <div style={{ gridColumn: '1 / -1', padding: '12px 14px', borderRadius: 10, background: '#EFF6FF', border: '1px solid #BFDBFE', fontSize: 12, color: '#1E3A8A', lineHeight: 1.55 }}>
+            <strong>Gmail Notifications (Automatic):</strong> All company inquiries &amp; payment submissions are emailed directly to the <strong>Developer Gmail</strong> above, and your replies or payment approvals automatically email the <strong>Company&apos;s Gmail</strong>.
+            <div style={{ marginTop: 4, fontSize: 11.5, color: '#334155' }}>
+              To activate live Gmail delivery on Vercel, add environment variables <code>GMAIL_USER</code> (your Gmail) and <code>GMAIL_APP_PASSWORD</code> (16-char Google App Password from Google Account → Security → 2-Step Verification → App Passwords), then redeploy.
+            </div>
+          </div>
+          <div style={{ gridColumn: '1 / -1', display: 'flex', justifyContent: 'flex-end', gap: 10, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              disabled={sendingTestEmail}
+              onClick={handleSendTestEmail}
+              style={{ padding: '10px 16px', borderRadius: 9, border: '1px solid #BFDBFE', background: '#EFF6FF', color: '#1D4ED8', fontWeight: 700, fontSize: 13, cursor: sendingTestEmail ? 'not-allowed' : 'pointer', display: 'inline-flex', alignItems: 'center', gap: 7 }}
+            >
+              <Mail size={15} /> {sendingTestEmail ? 'Sending Test...' : 'Send Test Gmail'}
+            </button>
             <button
               type="submit"
               disabled={savingSupport}
@@ -1681,6 +1916,62 @@ export default function DeveloperSubscriptionPanels({
                 {savingMethod ? 'Saving...' : 'Save Payment Method'}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+      {/* Reply to Company Inquiry Modal (In-System + Gmail) */}
+      {replyInquiryTarget && (
+        <div style={{ position: 'fixed', inset: 0, background: 'rgba(15, 23, 42, 0.65)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 10150, padding: 16 }}>
+          <div style={{ width: '100%', maxWidth: 480, background: '#FFFFFF', borderRadius: 16, padding: 22, boxShadow: '0 20px 50px rgba(0,0,0,0.3)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+              <div>
+                <h3 style={{ margin: 0, fontSize: 16.5, fontWeight: 800, color: '#0F172A' }}>
+                  Reply to {replyInquiryTarget.companyName || replyInquiryTarget.contactName}
+                </h3>
+                <div style={{ fontSize: 11.5, color: '#64748B', fontFamily: 'monospace', marginTop: 2 }}>
+                  Gmail Recipient: {replyInquiryTarget.contactEmail || 'No email on file'}
+                </div>
+              </div>
+              <button onClick={() => setReplyInquiryTarget(null)} style={{ border: 'none', background: 'none', cursor: 'pointer', color: '#64748B' }}><X size={18} /></button>
+            </div>
+            <div style={{ padding: '9px 11px', borderRadius: 8, background: '#F8FAFC', border: '1px solid #E2E8F0', fontSize: 12, color: '#475569', marginBottom: 12 }}>
+              <strong>Original Message:</strong> {replyInquiryTarget.message}
+            </div>
+            <form onSubmit={handleSendInquiryReply} style={{ display: 'flex', flexDirection: 'column', gap: 11 }}>
+              <div>
+                <label style={{ display: 'block', fontSize: 12, fontWeight: 700, color: '#334155', marginBottom: 4 }}>Update Inquiry Status</label>
+                <select
+                  value={replyStatus}
+                  onChange={(e) => setReplyStatus(e.target.value)}
+                  style={{ width: '100%', padding: '8px 10px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 13 }}
+                >
+                  <option value="Contacted">Contacted</option>
+                  <option value="In Progress">In Progress</option>
+                  <option value="Resolved">Resolved</option>
+                </select>
+              </div>
+              <div>
+                <label style={{ display: 'block', fontSize: 12, fontWeight: 700, color: '#334155', marginBottom: 4 }}>Your Reply Message *</label>
+                <textarea
+                  rows={4}
+                  required
+                  value={replyMessage}
+                  onChange={(e) => setReplyMessage(e.target.value)}
+                  placeholder="Write your response or approval update — this will be saved in-system and sent to the company's Gmail..."
+                  style={{ width: '100%', padding: '9px 11px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 13, fontFamily: 'inherit', boxSizing: 'border-box' }}
+                />
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 4 }}>
+                <button type="button" onClick={() => setReplyInquiryTarget(null)} style={{ padding: '8px 14px', borderRadius: 8, border: '1px solid #CBD5E1', background: '#FFFFFF', fontWeight: 600, cursor: 'pointer' }}>Cancel</button>
+                <button
+                  type="submit"
+                  disabled={sendingReply}
+                  style={{ padding: '8px 16px', borderRadius: 8, border: 'none', background: '#1E5ADB', color: '#FFFFFF', fontWeight: 700, cursor: sendingReply ? 'not-allowed' : 'pointer', display: 'inline-flex', alignItems: 'center', gap: 6 }}
+                >
+                  <Send size={13} /> {sendingReply ? 'Sending...' : 'Send Reply & Email'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

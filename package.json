@@ -1,0 +1,10 @@
+{
+  "name": "gpsmonitoring-root",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "imapflow": "^1.0.171",
+    "mailparser": "^3.7.2",
+    "nodemailer": "^6.9.16"
+  }
+}

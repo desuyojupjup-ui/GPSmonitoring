@@ -11,6 +11,10 @@ import { useCompany } from '../utils/companyContext';
 import { showToast } from '../utils/toast';
 import PaymentMethodLogo from '../components/PaymentMethodLogo';
 import {
+  notifyDeveloperOfInquiry,
+  notifyDeveloperOfPaymentSubmission,
+} from '../services/emailNotificationService';
+import {
   DEFAULT_PROVIDER_SUPPORT,
   DEFAULT_SUBSCRIPTION_PLANS,
   DEFAULT_PAYMENT_METHODS,
@@ -356,9 +360,22 @@ export default function SubscriptionSupport() {
         companyId: activeCompanyId,
       }).catch(() => {});
 
+      const devEmailRes = await notifyDeveloperOfPaymentSubmission({
+        developerEmail: providerSupport?.email || '',
+        companyName: activeCompanyName || 'Company',
+        ownerName: user?.name || activeCompany?.ownerName || 'Company Admin',
+        ownerEmail: user?.email || activeCompany?.ownerEmail || '',
+        planName: selectedPlanObj.name || selectedPlanObj.id,
+        billingAmount,
+        paymentMethodName: selectedMethodObj.name,
+        paymentReferenceNo: refCode,
+        transactionRefNo: cleanTxRef,
+        requestType: renewalRequestType,
+      });
+
       showToast(
         'Payment Submitted for Verification',
-        `Reference ${refCode} received. Your subscription will be activated once the System Provider verifies your receipt.`,
+        `Reference ${refCode} received${devEmailRes.sent ? ' and emailed to the System Provider' : ''}. Your subscription will be activated once the System Provider verifies your receipt.`,
         'success'
       );
       setRenewalModal(false);
@@ -474,9 +491,24 @@ export default function SubscriptionSupport() {
         createdAtMs: Date.now(),
         createdAt: serverTimestamp(),
       });
+
+      const devEmailRes = await notifyDeveloperOfInquiry({
+        developerEmail: providerSupport?.email || '',
+        companyName: activeCompanyName || 'Company',
+        contactName: user?.name || activeCompany?.ownerName || 'Company Admin',
+        contactEmail: user?.email || activeCompany?.ownerEmail || '',
+        contactPhone: contactPhone.trim(),
+        type: contactType,
+        requestedPlan: sub.planName,
+        message: contactMessage.trim(),
+        source: 'Company Admin Portal',
+      });
+
       showToast(
         'Inquiry Sent',
-        'Your message has been delivered to the SUBAI System Provider.',
+        devEmailRes.sent
+          ? `Your message has been delivered in-system and emailed to ${providerSupport.email}.`
+          : 'Your message has been delivered to the SUBAI System Provider.',
         'success'
       );
       setContactMessage('');
@@ -1030,7 +1062,14 @@ export default function SubscriptionSupport() {
                     <tr key={inq.id} style={{ borderTop: '1px solid #F1F5F9' }}>
                       <td style={{ padding: '10px 12px', fontWeight: 700, color: '#0F172A' }}>{inq.type || 'Inquiry'}</td>
                       <td style={{ padding: '10px 12px', color: '#334155' }}>{inq.requestedPlan || inq.currentPlan || '—'}</td>
-                      <td style={{ padding: '10px 12px', color: '#475569', maxWidth: 340 }}>{inq.message}</td>
+                      <td style={{ padding: '10px 12px', color: '#475569', maxWidth: 340 }}>
+                        <div>{inq.message}</div>
+                        {inq.developerReply && (
+                          <div style={{ marginTop: 6, padding: '6px 9px', borderRadius: 7, background: '#F0FDF4', border: '1px solid #BBF7D0', fontSize: 11.5, color: '#166534' }}>
+                            <strong>System Provider Reply:</strong> {inq.developerReply}
+                          </div>
+                        )}
+                      </td>
                       <td style={{ padding: '10px 12px', color: '#64748B', whiteSpace: 'nowrap' }}>
                         {formatLongDate(inq.createdAt || (inq.createdAtMs ? new Date(inq.createdAtMs) : null))}
                       </td>

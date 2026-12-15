@@ -1,5 +1,8 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
+import fs from 'fs'
+import path from 'path'
+import { fileURLToPath, pathToFileURL } from 'url'
 
 const DEFAULT_ADMINS = [
   {
@@ -382,8 +385,71 @@ function syncApiPlugin() {
   };
 }
 
+function gmailApiPlugin() {
+  const __dirname = path.dirname(fileURLToPath(import.meta.url));
+  const rootDir = path.resolve(__dirname, '..');
+
+  const loadRootEnvLocal = () => {
+    try {
+      const envPath = path.join(rootDir, '.env.local');
+      if (!fs.existsSync(envPath)) return;
+      const lines = fs.readFileSync(envPath, 'utf8').split(/\r?\n/);
+      for (const line of lines) {
+        const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*)\s*$/);
+        if (m && !process.env[m[1]]) {
+          process.env[m[1]] = m[2].replace(/^["']|["']$/g, '').trim();
+        }
+      }
+    } catch (_) {}
+  };
+
+  const adaptRes = (res) => {
+    res.status = (code) => {
+      res.statusCode = code;
+      return res;
+    };
+    res.json = (obj) => {
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify(obj));
+      return res;
+    };
+    return res;
+  };
+
+  const attachRoute = (server, routePath, apiFileName) => {
+    server.middlewares.use(routePath, async (req, res) => {
+      loadRootEnvLocal();
+      let rawBody = '';
+      req.on('data', (chunk) => { rawBody += chunk; });
+      req.on('end', async () => {
+        try {
+          req.body = rawBody ? JSON.parse(rawBody) : {};
+        } catch (_) {
+          req.body = {};
+        }
+        try {
+          const modUrl = pathToFileURL(path.join(rootDir, 'api', apiFileName)).href + `?t=${Date.now()}`;
+          const mod = await import(modUrl);
+          await mod.default(req, adaptRes(res));
+        } catch (err) {
+          console.error(`[vite ${routePath}] error:`, err);
+          adaptRes(res).status(500).json({ ok: false, error: err?.message || 'Local API handler error' });
+        }
+      });
+    });
+  };
+
+  return {
+    name: 'subai-gmail-api-middleware',
+    configureServer(server) {
+      attachRoute(server, '/api/send-email', 'send-email.js');
+      attachRoute(server, '/api/sync-gmail-inquiries', 'sync-gmail-inquiries.js');
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [react(), syncApiPlugin()],
+  plugins: [react(), syncApiPlugin(), gmailApiPlugin()],
   server: {
     host: true, // 0.0.0.0 — allows physical mobile devices on same Wi-Fi to reach /api/sync
     port: 5173
